@@ -2,56 +2,60 @@
  * One command that shows Stipend end to end on Stellar testnet.
  *
  *   npm run demo                    scripted run, then keeps the console open
- *   npm run demo -- --interactive   you approve the agent's request in the console
- *   npm run demo -- --fresh         ignore the saved environment and create a new one
+ *   npm run demo -- --interactive   you approve the agent's request with your own passkey
  *   npm run demo -- --exit          stop when the scripted run is done
+ *   npm run demo -- --record        also write the run's transactions into README.md
+ *
+ * Every run creates a new team on testnet and reproduces every event of the
+ * README's evidence table with new transactions.
  */
 import { parseArgs } from "node:util";
-import { contractUrl, txUrl } from "../src/stellar/network.js";
+import { evidenceMarkdown, recordInReadme } from "../src/demo/evidence.js";
 import { bold, dim, green, heading, red } from "../src/demo/print.js";
 import { runScenario } from "../src/demo/scenario.js";
-import { startServices } from "../src/demo/services.js";
-import { DEMO_POLICY, loadOrProvision } from "../src/demo/setup.js";
+import { consoleOrigin, startServices } from "../src/demo/services.js";
+import { DEMO_BUDGET, STATE_FILE, provision } from "../src/demo/setup.js";
+import { contractUrl, txUrl } from "../src/stellar/network.js";
 import { errorMessage } from "../src/util/errors.js";
 
 const { values: flags } = parseArgs({
   options: {
     interactive: { type: "boolean", default: false },
-    fresh: { type: "boolean", default: false },
     exit: { type: "boolean", default: false },
+    record: { type: "boolean", default: false },
   },
 });
 
 async function main(): Promise<void> {
-  heading("Stipend demo on Stellar testnet");
-  const environment = await loadOrProvision((message) => console.log(`  ${dim(message)}`), {
-    fresh: flags.fresh,
-  });
-  const { state } = environment;
-  console.log(
-    environment.fresh
-      ? `  ${green("created")} a new demo environment`
-      : `  reusing the environment in .stipend/demo.json ${dim("(--fresh creates a new one)")}`,
+  heading("Stipend: expense control for a team's AI agents, on Stellar testnet");
+  const environment = await provision(consoleOrigin(), (message) =>
+    console.log(`  ${dim(message)}`),
   );
-  console.log(`  stipend account  ${bold(state.accountId)}`);
-  console.log(`                   ${dim(contractUrl(state.accountId))}`);
-  console.log(`  deployed in      ${dim(txUrl(state.transactions.deployAccount))}`);
-  console.log(`  agent policy set ${dim(txUrl(state.transactions.setAgent))}`);
+  const { account, research } = environment;
+  console.log(`  ${green("team account")}     ${bold(account.contractId)}`);
+  console.log(`                   ${dim(contractUrl(account.contractId))}`);
+  console.log(`  deployed in      ${dim(txUrl(environment.deployTx))}`);
+  console.log(`  budget created   ${dim(txUrl(research.createdTx))}`);
   console.log(
-    `  policy           up to ${DEMO_POLICY.perCallLimit} per call, ${DEMO_POLICY.periodLimit} per day, ` +
-      `${DEMO_POLICY.totalLimit} in total, ${state.token.code} to Orbit Data only`,
+    `  ${research.label}   $${DEMO_BUDGET.monthlyUsd} a month, $${DEMO_BUDGET.perCallUsd} per call, pays Orbit Data only`,
   );
 
   const services = await startServices(environment);
-  console.log(`  owner console    ${bold(services.consoleUrl)}`);
+  console.log(`  team console     ${bold(services.consoleUrl)}`);
   console.log(`  paid API         ${services.gatewayUrl}/v1/catalog`);
   console.log(`  facilitator      ${services.facilitatorUrl}/supported`);
 
   let failed = false;
   try {
-    await runScenario(environment, services, { interactive: flags.interactive });
-    heading("Done");
-    console.log("  Every payment and owner action above is a testnet transaction you can open.");
+    const evidence = await runScenario(environment, services, { interactive: flags.interactive });
+    heading("Audit trail of this run");
+    for (const row of evidence) {
+      console.log(`  ${row.step.padEnd(22)} ${dim(txUrl(row.txHash))}`);
+    }
+    if (flags.record) {
+      recordInReadme(evidenceMarkdown(environment, evidence, new Date()));
+      console.log(`\n  ${green("recorded")} in README.md`);
+    }
   } catch (error) {
     failed = true;
     console.error(`\n${red("The demo stopped early:")} ${errorMessage(error)}`);
@@ -63,6 +67,7 @@ async function main(): Promise<void> {
     return;
   }
   console.log(`\n  The console stays up at ${bold(services.consoleUrl)}. Press Ctrl+C to stop.`);
+  console.log(`  ${dim(`Agent credentials for your own MCP client are in ${STATE_FILE}.`)}`);
   const shutdown = () => {
     void services.stop().then(() => process.exit(0));
   };
@@ -70,4 +75,9 @@ async function main(): Promise<void> {
   process.once("SIGTERM", shutdown);
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  console.error(`\n${red("The demo could not start:")} ${errorMessage(error)}`);
+  process.exitCode = 1;
+}
