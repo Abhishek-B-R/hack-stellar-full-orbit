@@ -1,6 +1,7 @@
 # Owner to-do
 
-Things only the repository owner can do before the deadline (2026-12-29). Everything else is
+Things only the repository owner can do before the deadline: **2026-12-30 01:30 IST** (the
+DoraHacks countdown is the official clock; it is 2026-12-29 12:00 in UTC-8). Everything else is
 in the repo and verified.
 
 ## 1. Push and make the repository public
@@ -28,7 +29,14 @@ Touch ID, Windows Hello or phone.
 
 ## 3. Submit on DoraHacks
 
-- [ ] Create the BUIDL for "Stellar Hacks: Full Orbit" and paste the description below.
+Rules you agree to by submitting (official rules, last updated 2026-12-09): you are 18 or older,
+not in a comprehensively sanctioned country or on a sanctions list, and not an SDF employee or
+judge. A winner must pass an ID and sanctions check (Didit) and give a Stellar address and tax form
+within 14 days of notice. Only work done between 2026-12-14 and the deadline is scored, and the
+repository as it stands at the deadline is what is judged, so do not leave pushes for the last
+minutes. Submit well before the countdown ends; late submissions are not accepted.
+
+- [ ] Register on DoraHacks if you have not, then create the BUIDL for "Stellar Hacks: Full Orbit" and paste the description below.
 - [ ] Link the public GitHub repo.
 - [ ] Attach the video if you record one.
 - [ ] Double check the submission shows the testnet contract and transaction links.

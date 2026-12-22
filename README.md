@@ -13,8 +13,14 @@ a **passkey**.
 
 ![The team console: an agent asks the lead to approve one payment its budget refused](docs/console-approval.jpg)
 
-Built for Stellar Hacks: Full Orbit. Runs on Stellar testnet. One command reruns everything in
-the table below.
+Built for Stellar Hacks: Full Orbit, entirely inside the submission window (the first commit is
+from 2026-12-22). Runs on Stellar testnet. One command reruns everything in the table below.
+
+**What is on chain:** the team account (an OpenZeppelin smart account holding the USDC), a budget
+policy contract written for this project in Rust, WebAuthn and ed25519 verifier contracts,
+Circle testnet USDC transfers settled over x402, and Reflector oracle prices read inside each
+payment. **What is off chain:** the MCP server, the paid API, the facilitator and the console,
+all started by the demo on localhost.
 
 ## Proof on testnet
 
@@ -55,6 +61,16 @@ Reproduce all of it with new transactions:
 ```bash
 npm install && npm run demo
 ```
+
+## Two minutes, without running anything
+
+1. Look at the screenshot above, then open two rows of the table in Stellar Expert: the
+   **Over-budget rejection** is a failed transaction with the policy's error code in it, and the
+   **Passkey approval** is the lead's signature checked by a WebAuthn verifier contract.
+2. Read the rule that does the work: `contracts/stipend-policy/src`. It decides, per payment,
+   whether an agent's key may move money.
+3. Skim [Unfinished, mocked or simplified](#unfinished-mocked-or-simplified). What is not real is
+   listed there, not hidden.
 
 ## Who it is for
 
@@ -145,7 +161,8 @@ cd hack-stellar-full-orbit
 npm install && npm run demo
 ```
 
-A run takes two to four minutes, depending on how busy testnet is. It creates throwaway testnet accounts, buys Circle
+A run takes three to four minutes (about a minute of setup, then eight steps; the terminal
+says what it is waiting for), depending on how busy testnet is. It creates throwaway testnet accounts, buys Circle
 testnet USDC on the Stellar DEX, deploys a new team account, gives two agents a budget, starts
 the facilitator, the paid API and the console on localhost, and walks a scripted agent through
 every row of the table above. Then the console stays up at <http://localhost:4020>.
