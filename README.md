@@ -145,7 +145,7 @@ cd hack-stellar-full-orbit
 npm install && npm run demo
 ```
 
-A run takes about a minute and a half. It creates throwaway testnet accounts, buys Circle
+A run takes two to four minutes, depending on how busy testnet is. It creates throwaway testnet accounts, buys Circle
 testnet USDC on the Stellar DEX, deploys a new team account, gives two agents a budget, starts
 the facilitator, the paid API and the console on localhost, and walks a scripted agent through
 every row of the table above. Then the console stays up at <http://localhost:4020>.
