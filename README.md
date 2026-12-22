@@ -1,39 +1,73 @@
 # Stipend
 
-**Spending-controlled wallets for AI agents that pay for APIs over x402 on Stellar.**
+**Team expense control for AI agents, on Stellar.**
 
-Give an agent a key that can spend your USDC, and the only thing between a prompt injection and
-an empty wallet is the agent's good behaviour. Stipend moves that control on chain. The owner
-keeps the money in a Soroban smart account and hands each agent a session key with a policy:
-which token, which sellers, how much per call, how much per day, how much in total, until when.
-The agent pays ordinary x402 invoices from that account. The contract checks every payment
-against the policy inside `__check_auth`, so a payment outside the policy cannot settle no
-matter what the agent, its host or its prompt says. When the policy says no, the agent can ask,
-and the owner can approve that single payment on chain.
+A company does not give a new hire the bank login. It gives them a card with a monthly limit, a
+list of approved vendors and someone to ask when a purchase does not fit. Stipend does that for
+AI agents. The team's USDC sits in one smart account that the lead controls with a passkey. Each
+agent gets its own key with a **monthly budget in US dollars**, a per-call cap, a **vendor
+allowlist** and an expiry date. Agents pay ordinary x402 invoices with it. Every payment is
+checked by a contract before any money moves and is on the public ledger afterwards. When a
+purchase does not fit the budget, the agent asks and the lead approves that single payment with
+a **passkey**.
 
-Built for Stellar Hacks: Full Orbit. Runs on Stellar testnet. One command starts the demo.
+Built for Stellar Hacks: Full Orbit. Runs on Stellar testnet. One command reruns everything in
+the table below.
+
+## Proof on testnet
+
+<!-- evidence:start -->
+
+Recorded on 2026-12-22 by `npm run demo -- --record`.
+
+| Event | What happened | Transaction |
+| --- | --- | --- |
+| Policy created | The lead's passkey gives `research-agent` $0.50 a month, $0.40 per call, one vendor | [`791124cf...`](https://stellar.expert/explorer/testnet/tx/791124cf1df9b336e8c7788dc68a236dadfbf3b2c77fd465533d12c55cc00bb5) |
+| Paid call | x402 payment of 0.002 USDC for `oracle_price`, charged as $0.0019995 at the Reflector price | [`ef78cc81...`](https://stellar.expert/explorer/testnet/tx/ef78cc81c5ec35347041824a75e3842c09313ab3d238f378e780e54c55322534) |
+| Over-budget rejection | Second 0.30 USDC payment fails in `__check_auth` with `OverPeriodLimit` (policy error 7) | [`58d707a9...`](https://stellar.expert/explorer/testnet/tx/58d707a9955558a68d209490614b720e246ec948ccbc75016c81df42f16c16d8) |
+| Passkey approval | One-time approval for exactly that vendor and amount | [`db4a72e8...`](https://stellar.expert/explorer/testnet/tx/db4a72e889679b5003e656e4ecef972768f823a78d4ceae9c8cc189a137937d3) |
+| Approved call | x402 payment of 0.3 USDC that uses the approval up | [`6bab870f...`](https://stellar.expert/explorer/testnet/tx/6bab870f85dc15aae437d85f4b5da007d0b49bf681a2b20680fc2c59e225e135) |
+| Blocked vendor | Payment to a vendor off the allowlist fails with `PayeeNotAllowed` (policy error 5) | [`deddcea6...`](https://stellar.expert/explorer/testnet/tx/deddcea612fff4c6e787ca1e5c9cb35ecebd9b8d9dc8dd028300ca7b680f410d) |
+| Expired policy | Allowed vendor, budget left, but the key is past its last ledger: smart account error 3002 | [`a2b7a152...`](https://stellar.expert/explorer/testnet/tx/a2b7a152cb852ebd9ec0d4a3d721d7850bdb3d34e7e61ead7c63cf9daa99b62d) |
+| Agent frozen | The lead's passkey stops the agent | [`0dbb9df2...`](https://stellar.expert/explorer/testnet/tx/0dbb9df23ca9ca947ecd6ba21b89fd5359f74a6c45681be849a216a83dae5e64) |
+
+| Contract | ID |
+| --- | --- |
+| Team account (this run) | [`CA6MTQGWQVSIXEHCC4KMJ5ZKCPUNHREUUVM4WOVLGG2P3FD7DUKQ6GTN`](https://stellar.expert/explorer/testnet/contract/CA6MTQGWQVSIXEHCC4KMJ5ZKCPUNHREUUVM4WOVLGG2P3FD7DUKQ6GTN) |
+| Budget policy (shared) | [`CDHOADULUG7FGBTQ45I6HDNDAVGKBKNUCS4MTF5N2FPRRLCMKHSVJ33M`](https://stellar.expert/explorer/testnet/contract/CDHOADULUG7FGBTQ45I6HDNDAVGKBKNUCS4MTF5N2FPRRLCMKHSVJ33M) |
+| WebAuthn verifier (shared) | [`CDOTEOOGEVGPDJ464GQCTAMVULIESOLUWA73O5K3ONSXTPGFWCO6SZLS`](https://stellar.expert/explorer/testnet/contract/CDOTEOOGEVGPDJ464GQCTAMVULIESOLUWA73O5K3ONSXTPGFWCO6SZLS) |
+| Ed25519 verifier (shared) | [`CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD`](https://stellar.expert/explorer/testnet/contract/CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD) |
+| USDC (Circle testnet) | [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA) |
+| Reflector price oracle | [`CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63`](https://stellar.expert/explorer/testnet/contract/CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63) |
+
+<!-- evidence:end -->
+
+The rejections are real failed transactions, not log lines. A well-behaved agent asks first and
+never submits a payment that would be refused. For the table the demo plays an agent that has
+been hijacked: it skips the check, signs with its valid key and sends the payment straight to
+the network, where the contracts refuse it. The demo reads the contract's error code from each
+failed transaction and stops with an error if it is not the expected one.
+
+Reproduce all of it with new transactions:
+
+```bash
+npm install && npm run demo
+```
 
 ## Who it is for
 
-- **People and teams running agents** that need to buy data, compute or API calls and should
-  not hold an unrestricted wallet. One funded account can serve many agents, each with its own
-  key, budget and kill switch.
-- **API sellers using x402.** Nothing changes for them. A Stipend account pays the standard
-  `exact` scheme on Stellar, so any x402 resource server and facilitator that accept contract
-  payers work as they are.
+- **Team leads whose agents buy data, compute or API calls**, and who today choose between
+  handing out a funded key and approving every purchase by hand.
+- **Finance and platform people** who need a hard limit per agent and an audit trail that does
+  not depend on the agent's own logs.
+- **API sellers using x402.** Nothing changes for them: the payments are the standard `exact`
+  scheme on Stellar.
 
-## What is in the box
+Limiting what one agent may spend has been done before. Stipend is about the team around it:
+one shared account, a budget per agent in dollars instead of token units, a named person who
+can say yes to an exception, and a record of who paid whom.
 
-| Piece | Where | What it does |
-| --- | --- | --- |
-| Smart account contract | `contracts/stipend-account` | Soroban custom account. Holds the funds, stores one policy per agent key, enforces it in `__check_auth`, supports one-time approvals, freeze and withdraw. 41 tests. |
-| Client and x402 signer | `src/stipend` | TypeScript client for the contract and a signer that plugs into the official `@x402/stellar` client unmodified. |
-| Agent wallet | `src/agent` | `fetch` that pays 402 invoices from the account, with an on-chain preflight that tells the agent which rule a refused payment would hit. |
-| MCP server | `src/mcp` | Five tools for any MCP client: `list_paid_tools`, `get_budget`, `call_paid_tool`, `request_approval`, `check_approval`. |
-| Paid API | `src/gateway` | Six x402-protected endpoints with live data: Reflector oracle prices and FX rates, account profiles, Soroban storage costs, a premium market brief, an asset report from a second seller. |
-| Facilitator | `src/facilitator` | Self-hosted x402 facilitator built on the unmodified `@x402/stellar` facilitator scheme. Verifies, sponsors fees and settles. |
-| Owner console | `src/console`, `web` | Web UI and API: balances, budget meters per agent, payments read from chain events, approval inbox, freeze switch. |
-| Demo | `scripts/demo.ts` | Provisions everything on testnet and walks a scripted agent through every rule. |
+## How it works
 
 ```mermaid
 sequenceDiagram
@@ -41,68 +75,96 @@ sequenceDiagram
     participant M as Stipend MCP server
     participant G as Paid API (x402)
     participant F as Facilitator
-    participant C as Stipend account (Soroban)
-    participant O as Owner console
+    participant T as Team account (OpenZeppelin)
+    participant P as Budget policy
+    participant R as Reflector oracle
+    participant L as Lead (passkey)
 
     A->>M: call_paid_tool(oracle_price)
     M->>G: GET /v1/oracle/price
-    G-->>M: 402 Payment Required (0.002 USDC)
-    M->>C: quote(agent, token, payee, amount) by simulation
-    C-->>M: allowed by policy
-    M->>G: retry with payment signed by the agent key
+    G-->>M: 402 Payment Required, 0.002 USDC
+    M->>P: quote, by simulation
+    P-->>M: fits the budget
+    M->>G: retry with payment signed by the agent's key
     G->>F: verify and settle
-    F->>C: USDC transfer, __check_auth enforces the policy
-    G-->>M: 200 with data and receipt
-    Note over A,O: When the policy refuses
-    M->>O: approval request signed by the agent key
-    O->>C: owner approves one payment on chain
-    M->>G: pay again, authorized by the one-time approval
+    F->>T: USDC transfer
+    T->>P: enforce
+    P->>R: USDC price in USD
+    P-->>T: allowed, budget charged
+    G-->>M: data and receipt
+    Note over A,L: When the budget says no
+    M->>L: approval request, signed by the agent's key
+    L->>T: approve one payment, signed by the passkey
+    M->>G: pay again, using up the approval
 ```
+
+- **The account** is an [OpenZeppelin smart account](https://docs.openzeppelin.com/stellar-contracts/accounts/smart-account)
+  (`stellar-accounts` 0.8.0). Its first context rule belongs to the lead's passkey. Each agent
+  is one more rule: scoped to the USDC contract, signed by the agent's ed25519 key, valid until
+  a given ledger, with the budget policy attached.
+- **The policy** (`contracts/stipend-policy`) implements OpenZeppelin's `Policy` trait. It lets
+  an agent's key authorize exactly one thing: a USDC `transfer` out of the account that fits
+  the budget or uses up an approval. Not `approve`, not `burn`, no other contract, no change to
+  the account itself.
+- **Prices** come from Reflector, inside the payment. If the feed has no price or one older than
+  an hour, the budget refuses. Conversions round up, so rounding never favours the agent.
+- **Approvals** name one vendor, one maximum amount and an expiry of about an hour. The first
+  payment that needs the approval consumes it. It does not count against the monthly budget,
+  because the lead signed off on it individually.
+- **The audit trail** is the ledger. Each payment is a token transfer whose signed authorization
+  names the rule it was made under, and that is how the console knows which agent paid. Budgets
+  created, changed, frozen and approved emit events.
+
+| Piece | Where |
+| --- | --- |
+| Team account, budget policy, ed25519 and WebAuthn verifiers (Rust) | `contracts/` |
+| Account client, passkey and session key signing, x402 signer | `src/stipend` |
+| Wallet that pays x402 invoices, with a check before signing | `src/agent` |
+| MCP server with five tools: list, budget, buy, ask, check | `src/mcp` |
+| Paid API with six endpoints serving live oracle and ledger data | `src/gateway` |
+| x402 facilitator built on the unmodified `@x402/stellar` scheme | `src/facilitator` |
+| Team console: budgets, approvals, payments, passkey signing | `src/console`, `web` |
+| One-command demo | `src/demo`, `scripts/demo.ts` |
 
 ## How to run
 
-Prerequisites: Node.js 22.12 or newer and internet access to Stellar testnet. No Rust toolchain,
-no wallet, no account and no `.env` file are needed for the demo; the compiled contract is
-committed in `artifacts/`.
+You need Node.js 22.12 or newer and internet access. No Rust, no wallet, no account and no
+`.env` file; the compiled contracts are in `artifacts/`.
 
 ```bash
 git clone https://github.com/Abhishek-B-R/hack-stellar-full-orbit.git
+```
+
+```bash
 cd hack-stellar-full-orbit
+```
+
+```bash
 npm install && npm run demo
 ```
 
-The first run takes about a minute and a half. It creates throwaway testnet accounts with
-Friendbot, buys testnet USDC on the Stellar DEX, deploys a fresh Stipend account from the
-contract code that is already on testnet, funds it, registers an agent key with a policy, starts
-the facilitator, the paid API and the owner console on localhost, and then runs a scripted agent
-through the MCP server:
+A run takes about a minute and a half. It creates throwaway testnet accounts, buys Circle
+testnet USDC on the Stellar DEX, deploys a new team account, gives two agents a budget, starts
+the facilitator, the paid API and the console on localhost, and walks a scripted agent through
+every row of the table above. Then the console stays up at <http://localhost:4020>.
 
-1. The agent lists what it can buy and reads its budget.
-2. Four purchases inside the policy settle on Stellar with nobody signing off.
-3. A premium tool costs 0.75 USDC against a per-call limit of 0.01. The contract refuses, the
-   agent files an approval request, the owner approves it on chain, the agent pays once.
-4. A tool sold by a second seller that is not on the allowlist is refused.
-5. The owner freezes the agent; its next payment is refused. Unfreeze, and it works again.
-
-Every payment and owner action prints a link to the transaction on Stellar Expert. When the run
-ends the owner console stays up at <http://127.0.0.1:4020>.
-
-Variations:
+Approve with your own passkey (Touch ID, Windows Hello, a phone or a security key):
 
 ```bash
-npm run demo -- --interactive   # you click "Approve once" in the console yourself
-npm run demo -- --fresh         # ignore the saved environment and create a new one
-npm run demo -- --exit          # stop when the scripted run is done
+npm run demo -- --interactive
 ```
 
-The demo saves its throwaway keys in `.stipend/demo.json` (git-ignored) and reuses the
-environment while it still has budget and balance for another run.
+When the run pauses it prints a setup link. Open it, click "Set up passkey" once, then "Approve
+once". The link carries a one-time code that only your terminal shows, so another program on
+your machine, such as an agent, cannot make itself a lead.
+
+Other flags: `--exit` stops when the script is done, `--record` also writes the run's
+transactions into the table in this file.
 
 ### Use it from your own MCP client
 
-Leave `npm run demo` running so the paid API and console are up, take `accountId` and
-`agentSecret` from `.stipend/demo.json`, and register the server with any MCP client that
-launches stdio servers:
+Leave the demo running, take the two values from `.stipend/demo.json`, and register the server
+with any MCP client that launches stdio servers:
 
 ```json
 {
@@ -120,137 +182,65 @@ launches stdio servers:
 }
 ```
 
-Then ask the agent to look up a price. Requests over its limits show up in the console.
-
 ### Checks
 
 ```bash
-npm test             # 50 unit tests, no network
-npm run typecheck
-npm run format:check
-cargo test           # 41 contract tests (needs Rust)
+npm test
 ```
 
-Rebuilding the contract needs Rust with the `wasm32v1-none` target and `stellar-cli`:
-`npm run contracts:build`. `npm run deploy` uploads the committed build to testnet if it is not
-already live there (see the cost note below).
+```bash
+npm run typecheck && npm run format:check
+```
 
-## On testnet
+```bash
+cargo test
+```
 
-Contract code, uploaded once and shared by every account the demo creates:
+The last one needs Rust. Rebuilding the contracts also needs the `wasm32v1-none` target and
+`stellar-cli`: `npm run contracts:build`, then `npm run deploy`.
 
-| | |
-| --- | --- |
-| Wasm hash | `9925080bce647fd41553aa5b04fb49ddefb3af9e66e6c0f5ec9307409f8d63bf` |
-| Upload transaction | [`664f724f...2aaa1694`](https://stellar.expert/explorer/testnet/tx/664f724f282332eda21e123e3d888bc966226d579e9ea1b8ca9760072aaa1694) |
+## What testnet taught us
 
-A recorded demo run from 2026-12-22. Each run of the demo deploys its own account and prints
-its own links, so you can reproduce all of this yourself.
-
-| Step | Transaction |
-| --- | --- |
-| Stipend account `CD5FFQNJ25QRGN5PMUUJP6H3MK6P5HZZPR5UKYPRBTIDAZMEBUCQJWOD` | [contract](https://stellar.expert/explorer/testnet/contract/CD5FFQNJ25QRGN5PMUUJP6H3MK6P5HZZPR5UKYPRBTIDAZMEBUCQJWOD) |
-| Deploy the account | [`cdf114eb...`](https://stellar.expert/explorer/testnet/tx/cdf114ebb02d2192566027c4f6406baa2f7d966b70caceb7b334076081ef8cdb) |
-| Register the agent and its policy | [`aa45405b...`](https://stellar.expert/explorer/testnet/tx/aa45405bdfff7d1941ee21f863827f477f8a5d89dfe9f0c8e00210ea5a0d9b37) |
-| x402 payment authorized by policy (0.002 USDC) | [`63d78995...`](https://stellar.expert/explorer/testnet/tx/63d789957de0b48f820bf9f8c8b474827e42bbc5c507826b215107b0a80410a8) |
-| Owner approves one 0.75 USDC payment | [`9a04c3d2...`](https://stellar.expert/explorer/testnet/tx/9a04c3d2094ee159ac943d4fcbd7d7fdc1b73dcf6f8f003d09fef0d80556ec8a) |
-| x402 payment authorized by that approval | [`b86161ae...`](https://stellar.expert/explorer/testnet/tx/b86161ae4ebb1b8b283081e4dee20287df04c4d0f5a772b0f6af30caeb20b839) |
-| Owner freezes the agent | [`1bf4de34...`](https://stellar.expert/explorer/testnet/tx/1bf4de3453c8bc1a57a7c47df1d44bbbe309d847187931c1974bd91a70cadad2) |
-| Owner unfreezes the agent | [`c6389ae7...`](https://stellar.expert/explorer/testnet/tx/c6389ae7dfe1c87aaff958494a4b07b24b2a701deabc4304420c920dc8c9eb9c) |
-
-Other testnet contracts the project reads or pays with: Circle testnet USDC
-`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`, Reflector crypto feed
-`CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63`, Reflector FX feed
-`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`.
-
-## How the policy is enforced
-
-An agent key can authorize exactly one thing: `transfer(account, payee, amount)` on the token
-named in its policy. `__check_auth` verifies the ed25519 signature, then for every
-authorization context:
-
-- any contract call other than that transfer is refused (no approvals to third parties, no
-  calls to the account's own admin functions, no contract deployment);
-- the agent must exist, not be frozen and not be past `valid_until`;
-- the payee must be on the allowlist, the amount at or under the per-call limit, and the
-  period and lifetime budgets must have room. The period rolls over lazily on the next payment;
-- otherwise a matching one-time approval from the owner (same payee, amount up to the approved one, not expired)
-  is consumed. Approved one-offs are tracked separately and do not eat the regular budgets.
-
-Owner functions (`set_agent`, `remove_agent`, `set_frozen`, `approve`, `withdraw`,
-`set_owner`) require the owner address, which can itself be any Stellar account or contract.
-
-The read-only `quote` function runs the same policy code without spending, so an agent learns
-that a payment would be refused, and by which rule, before it signs anything.
-
-### Design choices that came from measuring testnet
-
-- **No events and no state growth on the payment path.** The x402 facilitator scheme rejects
-  any simulated transaction that emits something other than the single token transfer event,
-  and Soroban rent makes every extra byte expensive. Each agent is one fixed-size ledger entry
-  that is rewritten in place. Owner actions do emit events.
-- **Payments cost about 0.005 XLM in network fees**, paid by the facilitator, not the agent.
-  Measured on the transactions above: 49,132 and 49,138 stroops charged.
-- **Why a self-hosted facilitator.** On the day of the recorded run testnet priced even a
-  plain account-to-account x402 payment at 58,034 stroops in simulation and a Stipend payment
-  at 56,407. Both are over the 50,000 stroop ceiling that the facilitator scheme applies by
-  default, and the hosted x402.org facilitator rejected the payment with
-  `fee_exceeds_maximum`. The facilitator here is the same scheme code with the ceiling set to
-  500,000 stroops.
-- **Uploading contract code is expensive on testnet right now.** Live Soroban state is above
-  the network target (about 7.09 GB against 7.0 GB), which puts rent on the steep part of the
-  curve: uploading the 20 kB contract cost about 2,085 XLM and needed a fee-bump envelope
-  because the fee no longer fits the 32-bit fee field. That is why the code is uploaded once
-  and the demo only deploys instances (about 3 XLM each). `npm run deploy` handles all of this
-  with Friendbot funds if testnet is reset.
+- **Rent decides whether agent payments are practical.** Testnet state is above its target size,
+  so storage rent is steep. The OpenZeppelin account extends its own entries when it reads them,
+  and the USDC contract does the same with balances. Left alone, that rent landed on a payment:
+  one simulated at 62 XLM. Stipend prepays it when the lead adds an agent, and the policy writes
+  nothing new and emits nothing while paying. A payment is then charged **0.0062 XLM** (62,080
+  stroops), paid by the facilitator.
+- **The lead's actions carry the cost instead.** In a recorded run adding an agent for 30 days
+  was charged 163 XLM and an approval 13 XLM, in free testnet XLM. Mainnet prices rent
+  differently; we have not measured it.
+- **Why the facilitator is self-hosted.** The hosted one at x402.org keeps the scheme's default
+  ceiling of 50,000 stroops per settlement. It refused our payments with a fee error, and at
+  these prices a payment from a plain keypair account is over the ceiling too. Ours runs the
+  same `@x402/stellar` code with the ceiling at 500,000, and settles real USDC on chain.
 
 ## Unfinished, mocked or simplified
 
-Read this before judging what is real.
-
-- **Testnet only.** Nothing here has been deployed to mainnet or audited. Do not use it with
-  real funds.
-- **The console holds the owner key on the server.** The demo console signs owner
-  transactions with a throwaway key kept in `.stipend/demo.json`. A real product would have
-  the owner sign in their own wallet or with a passkey smart account. The contract already
-  accepts any address as owner; the wallet integration is not built.
-- **The console is local and single-user.** It binds to localhost and protects owner actions
-  with a per-process token. There are no user accounts.
-- **Approval requests are stored off chain** in a JSON file next to the console. Only the
-  approval itself is on chain. Agents authenticate their requests with their key.
-- **The demo agent is scripted.** It is a real MCP client talking to the real MCP server over
-  stdio, but it follows a fixed script; no language model is involved or required.
-- **The sellers are demo sellers.** "Orbit Data" and "Ledger Lens" are two throwaway accounts
-  behind one local server. Their data is real (Reflector contracts, Horizon, network settings),
-  the businesses are not.
-- **Stand-in token fallback.** The demo buys Circle's testnet USDC on the testnet DEX. If the
-  DEX has no liquidity it issues its own `USDX` asset instead and says so in the output and in
-  the console.
-- **No policy editing in the console UI.** The console shows policies, approves, denies and
-  freezes. Changing a policy or adding an agent goes through the client library
-  (`StipendAccount.setAgent`).
-- **One token per agent policy**, and limits are per agent, not per seller.
-- **Contract storage lifetime.** Agent entries are extended to their expiry when a policy is
-  set; long-lived deployments would need a keeper to extend the contract instance.
-- **Testnet resets** wipe the uploaded code and every account. After a reset `npm run demo`
-  uploads the code again by itself, which takes longer and depends on Friendbot being generous
-  enough to cover the rent described above.
-
-## Repository layout
-
-```
-contracts/stipend-account   Soroban contract and tests
-artifacts/                  compiled contract used by the demo
-deployments/testnet.json    where the contract code lives on testnet
-src/stipend                 contract client, x402 signer, error table
-src/agent                   paying fetch and approval client for agents
-src/mcp                     MCP server
-src/gateway                 paid API and its data sources
-src/facilitator             x402 facilitator
-src/console, web            owner console API and UI
-src/demo, scripts           demo provisioning, services and scenario
-test                        unit tests
-```
+- **Testnet only, not audited.** Do not use it with real funds.
+- **In the scripted run the passkey is software.** It is a P-256 key held by the demo process
+  that produces real WebAuthn assertions, checked by the same verifier contract. With
+  `--interactive` you approve with a passkey on your own device.
+- **Enrolling your browser is a demo shortcut.** The run's software passkey vouches for the
+  browser that opens the setup link, once. A real deployment would start from the lead's own
+  device.
+- **The agent is scripted.** It is a real MCP client talking to the real MCP server, but no
+  language model is involved.
+- **The vendors are ours.** "Orbit Data" and "Ledger Lens" are two throwaway accounts behind one
+  local server. Their data is live (Reflector, Horizon, network settings).
+- **Approval requests wait off chain**, in a file next to the console. The approval itself is on
+  chain.
+- **The console is local and has no user accounts.** It listens on localhost only.
+- **Budgets cannot be edited in the console**, only created, frozen and removed. The contract and
+  the client library support changing them.
+- **A month is 30 days of ledgers** counted from the first payment of the period, not a calendar
+  month. As with any fixed window, spending late in one period and early in the next can add up
+  to two budgets within a few days.
+- **The oracle is trusted.** If Reflector reported a price far too low, an agent could spend more
+  USDC than its dollar budget is worth. There is no second price source.
+- **Storage needs renewing.** The demo tops up the shared contracts when they are about to
+  expire. A testnet reset removes everything; the demo then deploys the contracts again, which
+  takes longer.
 
 ## License
 
