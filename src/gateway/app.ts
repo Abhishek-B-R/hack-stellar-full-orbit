@@ -26,7 +26,11 @@ export interface CatalogEntry {
   readonly vendor: Vendor;
   readonly method: "GET";
   readonly path: string;
-  readonly price: { readonly amount: string; readonly asset: string; readonly assetContract: string };
+  readonly price: {
+    readonly amount: string;
+    readonly asset: string;
+    readonly assetContract: string;
+  };
   readonly payTo: string;
   /** JSON Schema of the query parameters. */
   readonly inputSchema: unknown;
@@ -78,7 +82,11 @@ export function createGatewayApp(options: GatewayOptions): Express {
       vendor: tool.vendor,
       method: "GET",
       path: tool.path,
-      price: { amount: tool.price, asset: options.tokenCode, assetContract: options.tokenContractId },
+      price: {
+        amount: tool.price,
+        asset: options.tokenCode,
+        assetContract: options.tokenContractId,
+      },
       payTo: options.payTo[tool.vendor],
       inputSchema: z.toJSONSchema(tool.input, { io: "input" }),
     })),
@@ -123,4 +131,3 @@ export function createGatewayApp(options: GatewayOptions): Express {
   app.use(errorHandler("gateway"));
   return app;
 }
-

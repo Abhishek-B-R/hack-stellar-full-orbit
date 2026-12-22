@@ -15,13 +15,28 @@
     "@x402/fetch": "^2.35.0",
     "@x402/stellar": "^2.35.0",
     "express": "^5.3.0",
+    "preact": "^11.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
+  },
+  "description": "Spending-controlled wallets for AI agents that pay for APIs over x402 on Stellar",
+  "scripts": {
+    "demo": "tsx scripts/demo.ts",
+    "mcp": "tsx src/mcp/main.ts",
+    "deploy": "tsx scripts/deploy.ts",
+    "contracts:build": "stellar contract build && cp target/wasm32v1-none/release/stipend_account.wasm artifacts/",
+    "contracts:test": "cargo test",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "test": "vitest run",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
   }
 }
