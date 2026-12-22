@@ -3,7 +3,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { agentKeyOf } from "./account.js";
 
 /**
- * What an agent asks its owner to approve: one payment the policy refused.
+ * What an agent asks the lead to approve: one payment the budget refused.
  * Amounts are token units encoded as decimal strings so the request survives JSON.
  */
 export interface ApprovalRequestBody {
@@ -14,7 +14,7 @@ export interface ApprovalRequestBody {
   readonly amount: string;
   /** URL of the resource the agent wants to buy. */
   readonly resource: string;
-  /** The agent's own explanation, shown to the owner. */
+  /** The agent's own explanation, shown to the lead. */
   readonly reason: string;
   /** Unix time in seconds at which the request was made. */
   readonly timestamp: number;
