@@ -156,9 +156,10 @@ const submitQueues = new Map<string, Promise<unknown>>();
 
 /**
  * Runs tasks that spend the same account's sequence numbers one after another,
- * so that concurrent submissions cannot collide.
+ * so that concurrent submissions cannot collide. Everything that submits a
+ * transaction goes through here.
  */
-function inOrder<T>(source: string, task: () => Promise<T>): Promise<T> {
+export function inOrder<T>(source: string, task: () => Promise<T>): Promise<T> {
   const result = (submitQueues.get(source) ?? Promise.resolve()).then(task, task);
   submitQueues.set(
     source,

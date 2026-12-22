@@ -16,6 +16,14 @@ const REFRESH_MS = 3_000;
 
 const short = (value: string) => `${value.slice(0, 6)}...${value.slice(-6)}`;
 
+/** Dollar amount for reading: cents at least, fractions of a cent where they matter. */
+const usd = (value: string) =>
+  Number(value).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 4,
+  });
+
 const vendorName = (vendor: VendorView) => vendor.name ?? short(vendor.address);
 
 function duration(seconds: number): string {
@@ -35,7 +43,7 @@ function Meter(props: { label: string; spent: string; limit: string }) {
       <div class="label">
         <span>{props.label}</span>
         <span>
-          <b>${props.spent}</b> of ${props.limit}
+          <b>{usd(props.spent)}</b> of {usd(props.limit)}
         </span>
       </div>
       <div
@@ -71,7 +79,7 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
       />
       <dl class="facts">
         <dt>Per call</dt>
-        <dd>up to ${agent.perCallUsd}</dd>
+        <dd>up to {usd(agent.perCallUsd)}</dd>
         <dt>May pay</dt>
         <dd>
           {agent.payees.length
