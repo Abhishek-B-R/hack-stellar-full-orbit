@@ -124,7 +124,7 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
   );
 }
 
-function Request(props: { request: RequestView; unit: string; act: Act }) {
+function Request(props: { request: RequestView; unit: string; explorerUrl: string; act: Act }) {
   const { request, unit } = props;
   return (
     <div class={`card request ${request.status}`}>
@@ -142,6 +142,19 @@ function Request(props: { request: RequestView; unit: string; act: Act }) {
       <p class="meta">
         Refused by policy rule {request.deniedBy} · <span class="mono">{request.resource}</span>
       </p>
+      {request.approvalTx && (
+        <p class="meta">
+          Approved on chain in{" "}
+          <a
+            class="mono"
+            href={`${props.explorerUrl}/tx/${request.approvalTx}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {short(request.approvalTx)}
+          </a>
+        </p>
+      )}
       {request.status === "pending" && (
         <div class="actions">
           <button
@@ -297,7 +310,13 @@ function App() {
       )}
       <div class="stack">
         {[...open, ...decided].map((request) => (
-          <Request key={request.id} request={request} unit={unit} act={act} />
+          <Request
+            key={request.id}
+            request={request}
+            unit={unit}
+            explorerUrl={overview.explorerUrl}
+            act={act}
+          />
         ))}
       </div>
 
