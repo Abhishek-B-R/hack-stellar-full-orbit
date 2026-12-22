@@ -1,0 +1,109 @@
+import {
+  Asset,
+  BASE_FEE,
+  Keypair,
+  Operation,
+  TransactionBuilder,
+  type xdr,
+} from "@stellar/stellar-sdk";
+import { TESTNET, horizonServer, rpcServer, type NetworkConfig } from "./network.js";
+import { sendAndConfirm, type SubmittedTx } from "./tx.js";
+
+const FRIENDBOT_ATTEMPTS = 4;
+const TX_TIMEOUT_SECONDS = 120;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Creates and funds a testnet account through Friendbot. Safe to call for an existing account. */
+export async function fundWithFriendbot(
+  publicKey: string,
+  network: NetworkConfig = TESTNET,
+): Promise<void> {
+  let lastError = "unknown error";
+  for (let attempt = 1; attempt <= FRIENDBOT_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetch(`${network.friendbotUrl}/?addr=${encodeURIComponent(publicKey)}`);
+      if (response.ok) return;
+      const body = await response.text();
+      // Friendbot answers 400 when the account already exists, which is fine for us.
+      if (response.status === 400 && /already|exist/i.test(body)) return;
+      lastError = `HTTP ${response.status}: ${body.slice(0, 200)}`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await sleep(1_500 * attempt);
+  }
+  throw new Error(`Friendbot could not fund ${publicKey}: ${lastError}`);
+}
+
+/** Submits classic (non Soroban) operations signed by a single key. */
+export async function submitClassic(
+  source: Keypair,
+  operations: xdr.Operation[],
+  network: NetworkConfig = TESTNET,
+): Promise<SubmittedTx> {
+  const account = await rpcServer(network).getAccount(source.publicKey());
+  const builder = new TransactionBuilder(account, {
+    fee: (Number(BASE_FEE) * 10).toString(),
+    networkPassphrase: network.passphrase,
+  }).setTimeout(TX_TIMEOUT_SECONDS);
+  for (const op of operations) builder.addOperation(op);
+  const tx = builder.build();
+  tx.sign(source);
+  return sendAndConfirm(tx, network);
+}
+
+/** Adds a trustline so `source` can hold a classic asset. */
+export function addTrustline(
+  source: Keypair,
+  asset: Asset,
+  network: NetworkConfig = TESTNET,
+): Promise<SubmittedTx> {
+  return submitClassic(source, [Operation.changeTrust({ asset })], network);
+}
+
+/** Thrown when the testnet DEX cannot fill a purchase. */
+export class NoLiquidityError extends Error {
+  constructor(asset: Asset, amount: string) {
+    super(`testnet DEX has no path to buy ${amount} ${asset.getCode()} with XLM`);
+    this.name = "NoLiquidityError";
+  }
+}
+
+/**
+ * Buys exactly `amount` of `asset` with XLM on the testnet DEX.
+ * The buyer must already trust the asset. Slippage is capped at 10 percent
+ * over the quote Horizon returns.
+ */
+export async function buyWithXlm(
+  buyer: Keypair,
+  asset: Asset,
+  amount: string,
+  network: NetworkConfig = TESTNET,
+): Promise<SubmittedTx> {
+  const paths = await horizonServer(network)
+    .strictReceivePaths([Asset.native()], asset, amount)
+    .call();
+  const best = paths.records
+    .slice()
+    .sort((a, b) => Number(a.source_amount) - Number(b.source_amount))[0];
+  if (!best) throw new NoLiquidityError(asset, amount);
+  const sendMax = (Number(best.source_amount) * 1.1).toFixed(7);
+  const path = best.path.map((hop) =>
+    hop.asset_type === "native" ? Asset.native() : new Asset(hop.asset_code, hop.asset_issuer),
+  );
+  return submitClassic(
+    buyer,
+    [
+      Operation.pathPaymentStrictReceive({
+        sendAsset: Asset.native(),
+        sendMax,
+        destination: buyer.publicKey(),
+        destAsset: asset,
+        destAmount: amount,
+        path,
+      }),
+    ],
+    network,
+  );
+}
