@@ -32,7 +32,7 @@
     "demo": "tsx scripts/demo.ts",
     "mcp": "tsx src/mcp/main.ts",
     "deploy": "tsx scripts/deploy.ts",
-    "contracts:build": "stellar contract build && cp target/wasm32v1-none/release/stipend_account.wasm artifacts/",
+    "contracts:build": "stellar contract build && cp target/wasm32v1-none/release/stipend_account.wasm target/wasm32v1-none/release/stipend_policy.wasm target/wasm32v1-none/release/ed25519_verifier.wasm target/wasm32v1-none/release/webauthn_verifier.wasm artifacts/",
     "contracts:test": "cargo test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "vitest run",
