@@ -451,11 +451,16 @@ fn approval_covers_one_payment_to_a_new_payee() {
     assert_eq!(f.pay(&other, 3 * UNIT), Ok(()));
     let agent = f.agent_state();
     assert_eq!(agent.approvals.len(), 0, "approval is consumed");
-    assert_eq!(agent.usage.total_spent, 3 * UNIT);
+    assert_eq!(agent.usage.approved_spent, 3 * UNIT);
     assert_eq!(
         agent.usage.period_spent, 0,
-        "approved spend is outside the period budget"
+        "approved spend uses no period budget"
     );
+    assert_eq!(
+        agent.usage.total_spent, 0,
+        "approved spend uses no lifetime budget"
+    );
+    assert_eq!(agent.usage.payments, 1);
 
     assert_eq!(f.pay(&other, 1), Err(Error::PayeeNotAllowed));
 }
@@ -468,6 +473,25 @@ fn approval_covers_a_payment_above_the_per_call_limit() {
         .approve(&f.key(), &f.merchant, &UNIT, &(START_LEDGER + 100));
     assert_eq!(f.pay(&f.merchant, UNIT), Ok(()));
     assert_eq!(f.pay(&f.merchant, UNIT), Err(Error::OverPerCallLimit));
+}
+
+#[test]
+fn approved_payment_leaves_the_budgets_available() {
+    let f = Fixture::new();
+    f.register_agent();
+    // Far above the lifetime budget of 5.
+    f.account
+        .approve(&f.key(), &f.merchant, &(50 * UNIT), &(START_LEDGER + 100));
+    assert_eq!(f.pay(&f.merchant, 50 * UNIT), Ok(()));
+
+    // The standing policy still has its full budget.
+    for _ in 0..4 {
+        assert_eq!(f.pay(&f.merchant, UNIT / 2), Ok(()));
+    }
+    let usage = f.agent_state().usage;
+    assert_eq!(usage.approved_spent, 50 * UNIT);
+    assert_eq!(usage.total_spent, 2 * UNIT);
+    assert_eq!(usage.payments, 5);
 }
 
 #[test]

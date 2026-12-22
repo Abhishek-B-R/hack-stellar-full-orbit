@@ -10,9 +10,9 @@ use crate::types::{Agent, Error, Route};
 ///
 /// The standing policy is tried first. A payment the policy rejects because
 /// of its payee or its size can still go through when the owner has left a
-/// matching one-time approval, which is then consumed. Approved payments
-/// count towards the lifetime total but not towards the period budget, since
-/// the owner signed off on them individually.
+/// matching one-time approval, which is then consumed. Approved payments are
+/// recorded separately and use up neither the period nor the lifetime
+/// budget, since the owner signed off on each of them individually.
 ///
 /// On error `agent` is left untouched.
 pub fn authorize(
@@ -45,10 +45,10 @@ pub fn authorize(
         }
         Err(policy_error) => {
             let index = find_approval(agent, now, payee, amount).ok_or(policy_error)?;
-            let total_spent = add(agent.usage.total_spent, amount)?;
+            let approved_spent = add(agent.usage.approved_spent, amount)?;
             let payments = agent.usage.payments.checked_add(1).ok_or(Error::Overflow)?;
             agent.approvals.remove(index);
-            agent.usage.total_spent = total_spent;
+            agent.usage.approved_spent = approved_spent;
             agent.usage.payments = payments;
             Ok(Route::Approval)
         }

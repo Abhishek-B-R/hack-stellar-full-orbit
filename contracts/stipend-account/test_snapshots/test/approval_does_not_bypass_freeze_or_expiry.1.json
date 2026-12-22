@@ -510,6 +510,14 @@
                       "map": [
                         {
                           "key": {
+                            "symbol": "approved_spent"
+                          },
+                          "val": {
+                            "i128": "0"
+                          }
+                        },
+                        {
+                          "key": {
                             "symbol": "payments"
                           },
                           "val": {
