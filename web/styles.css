@@ -100,6 +100,7 @@ h2 {
 .mono {
   font-family: var(--mono);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 .card {
   background: var(--surface);
@@ -340,4 +341,5 @@ th.num {
 .add input.mono {
   font-family: var(--mono);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
