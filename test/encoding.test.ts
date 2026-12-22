@@ -1,5 +1,6 @@
 import { Keypair, scValToNative } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
+import { TESTNET_USDC, tokenInfo } from "../src/stellar/assets.js";
 import { readCodeDeployment, readWasm, wasmHashOf } from "../src/deploy/code.js";
 import {
   agentFromRaw,
@@ -8,8 +9,11 @@ import {
   type Policy,
 } from "../src/stipend/types.js";
 
+/** Contract address of Circle's testnet USDC: public, not a credential. */
+const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
+
 const policy: Policy = {
-  token: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  token: USDC_CONTRACT,
   payees: [Keypair.random().publicKey()],
   perCallLimit: 100_000n,
   periodLimit: 500_000n,

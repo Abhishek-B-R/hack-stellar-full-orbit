@@ -6,11 +6,15 @@ import {
   signApprovalRequest,
   verifyApprovalRequest,
 } from "../src/stipend/approval-request.js";
+import { TESTNET_USDC, tokenInfo } from "../src/stellar/assets.js";
+
+/** Contract address of Circle's testnet USDC: public, not a credential. */
+const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
 
 const agent = Keypair.random();
 const body = {
   accountId: "CD5FFQNJ25QRGN5PMUUJP6H3MK6P5HZZPR5UKYPRBTIDAZMEBUCQJWOD",
-  token: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  token: USDC_CONTRACT,
   payee: Keypair.random().publicKey(),
   amount: "7500000",
   resource: "http://127.0.0.1:4021/v1/research/market-brief?symbols=XLM",
