@@ -110,12 +110,12 @@ sequenceDiagram
   the account itself.
 - **Prices** come from Reflector, inside the payment. If the feed has no price or one older than
   an hour, the budget refuses. Conversions round up, so rounding never favours the agent.
-- **Approvals** name one vendor, one maximum amount and an expiry of about an hour. The first
+- **Approvals** name one vendor, one exact amount and an expiry of about an hour. The first
   payment that needs the approval consumes it. It does not count against the monthly budget,
   because the lead signed off on it individually.
-- **The audit trail** is the ledger. Each payment is a token transfer whose signed authorization
-  names the rule it was made under, and that is how the console knows which agent paid. Budgets
-  created, changed, frozen and approved emit events.
+- **The audit trail** is the ledger. Each payment is a token transfer event, and the console
+  names the agent behind it from the budget entry the policy rewrote in that same transaction,
+  which only the policy can write. Budgets created, changed, frozen and approved emit events.
 
 | Piece | Where |
 | --- | --- |
