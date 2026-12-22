@@ -26,7 +26,7 @@ Built for Stellar Hacks: Full Orbit. Runs on Stellar testnet. One command starts
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Smart account contract | `contracts/stipend-account` | Soroban custom account. Holds the funds, stores one policy per agent key, enforces it in `__check_auth`, supports one-time approvals, freeze and withdraw. 39 tests. |
+| Smart account contract | `contracts/stipend-account` | Soroban custom account. Holds the funds, stores one policy per agent key, enforces it in `__check_auth`, supports one-time approvals, freeze and withdraw. 41 tests. |
 | Client and x402 signer | `src/stipend` | TypeScript client for the contract and a signer that plugs into the official `@x402/stellar` client unmodified. |
 | Agent wallet | `src/agent` | `fetch` that pays 402 invoices from the account, with an on-chain preflight that tells the agent which rule a refused payment would hit. |
 | MCP server | `src/mcp` | Five tools for any MCP client: `list_paid_tools`, `get_budget`, `call_paid_tool`, `request_approval`, `check_approval`. |
@@ -125,10 +125,10 @@ Then ask the agent to look up a price. Requests over its limits show up in the c
 ### Checks
 
 ```bash
-npm test             # 49 unit tests, no network
+npm test             # 50 unit tests, no network
 npm run typecheck
 npm run format:check
-cargo test           # 39 contract tests (needs Rust)
+cargo test           # 41 contract tests (needs Rust)
 ```
 
 Rebuilding the contract needs Rust with the `wasm32v1-none` target and `stellar-cli`:
@@ -174,7 +174,7 @@ authorization context:
 - the agent must exist, not be frozen and not be past `valid_until`;
 - the payee must be on the allowlist, the amount at or under the per-call limit, and the
   period and lifetime budgets must have room. The period rolls over lazily on the next payment;
-- otherwise a matching one-time approval from the owner (same payee, same amount, not expired)
+- otherwise a matching one-time approval from the owner (same payee, amount up to the approved one, not expired)
   is consumed. Approved one-offs are tracked separately and do not eat the regular budgets.
 
 Owner functions (`set_agent`, `remove_agent`, `set_frozen`, `approve`, `withdraw`,

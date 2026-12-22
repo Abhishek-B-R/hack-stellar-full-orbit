@@ -54,7 +54,7 @@ The owner can freeze any agent instantly.
 What is built and running on Stellar testnet:
 
 - A Soroban custom account contract with per-agent policies, one-time approvals, freeze and
-  withdraw, covered by 39 tests. An agent key can authorize a plain token transfer and nothing
+  withdraw, covered by 41 tests. An agent key can authorize a plain token transfer and nothing
   else.
 - A TypeScript client and a signer that plugs into the official x402 Stellar client without
   changes, so existing x402 sellers and facilitators work as they are.
