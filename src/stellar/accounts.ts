@@ -8,6 +8,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { TESTNET, horizonServer, rpcServer, type NetworkConfig } from "./network.js";
 import { TransactionFailedError, sendAndConfirm, type SubmittedTx } from "./tx.js";
+import { errorMessage } from "../util/errors.js";
 
 const FRIENDBOT_ATTEMPTS = 4;
 const TX_TIMEOUT_SECONDS = 120;
@@ -31,7 +32,7 @@ export async function fundWithFriendbot(
       if (response.status === 400 && /already|exist/i.test(body)) return;
       lastError = `HTTP ${response.status}: ${body.slice(0, 200)}`;
     } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
+      lastError = errorMessage(error);
     }
     await sleep(1_500 * attempt);
   }

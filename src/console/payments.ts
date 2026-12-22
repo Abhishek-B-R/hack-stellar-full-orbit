@@ -1,5 +1,6 @@
 import { Address, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { rpcServer, type NetworkConfig } from "../stellar/network.js";
+import { errorMessage } from "../util/errors.js";
 
 /** A stablecoin transfer out of the stipend account, as recorded by the token contract. */
 export interface Payment {
@@ -60,6 +61,8 @@ export class PaymentFeed {
     };
 
     const { sequence: latestLedger } = await server.getLatestLedger();
+    // Nothing has closed since the last refresh; RPC rejects a start beyond its newest ledger.
+    if (this.nextLedger > latestLedger) return;
     let startLedger = this.nextLedger;
     for (;;) {
       let page;
@@ -67,7 +70,7 @@ export class PaymentFeed {
         page = await server.getEvents({ startLedger, filters: [filter], limit: PAGE_SIZE });
       } catch (error) {
         // RPC only keeps a window of recent ledgers. Resume from its oldest one.
-        const oldest = /ledger range: (\d+) - \d+/.exec(String((error as Error).message))?.[1];
+        const oldest = /ledger range: (\d+) - \d+/.exec(errorMessage(error))?.[1];
         if (!oldest || Number(oldest) <= startLedger) throw error;
         startLedger = Number(oldest);
         continue;

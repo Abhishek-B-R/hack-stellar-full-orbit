@@ -10,6 +10,7 @@ import {
 import type { Catalog, CatalogEntry } from "../gateway/app.js";
 import { txUrl, type NetworkConfig } from "../stellar/network.js";
 import { fromUnits } from "../stipend/units.js";
+import { errorMessage } from "../util/errors.js";
 
 export interface StipendMcpOptions {
   readonly wallet: AgentWallet;
@@ -79,10 +80,11 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
       try {
         return await handler(args);
       } catch (error) {
-        if (error instanceof PaymentFailedError || error instanceof ApprovalRequestError) {
-          return failure(error.message);
+        if (!(error instanceof PaymentFailedError || error instanceof ApprovalRequestError)) {
+          // Unexpected: keep the full error for whoever operates the server. stdout is the protocol.
+          console.error("[stipend-mcp] tool failed:", error);
         }
-        return failure(error instanceof Error ? error.message : String(error));
+        return failure(errorMessage(error));
       }
     };
 

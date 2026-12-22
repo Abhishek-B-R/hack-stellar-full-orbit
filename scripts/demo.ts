@@ -12,6 +12,7 @@ import { bold, dim, green, heading, red } from "../src/demo/print.js";
 import { runScenario } from "../src/demo/scenario.js";
 import { startServices } from "../src/demo/services.js";
 import { DEMO_POLICY, loadOrProvision } from "../src/demo/setup.js";
+import { errorMessage } from "../src/util/errors.js";
 
 const { values: flags } = parseArgs({
   options: {
@@ -53,9 +54,7 @@ async function main(): Promise<void> {
     console.log("  Every payment and owner action above is a testnet transaction you can open.");
   } catch (error) {
     failed = true;
-    console.error(
-      `\n${red("The demo stopped early:")} ${error instanceof Error ? error.message : error}`,
-    );
+    console.error(`\n${red("The demo stopped early:")} ${errorMessage(error)}`);
   }
 
   if (flags.exit || failed) {
