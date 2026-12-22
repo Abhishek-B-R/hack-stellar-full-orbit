@@ -24,6 +24,15 @@ const usd = (value: string) =>
     maximumFractionDigits: 4,
   });
 
+/** A URL as a person reads it: query escapes undone when they are well formed. */
+const readable = (url: string) => {
+  try {
+    return decodeURIComponent(url);
+  } catch {
+    return url;
+  }
+};
+
 const vendorName = (vendor: VendorView) => vendor.name ?? short(vendor.address);
 
 const Icon = (props: { d: string }) => (
@@ -356,15 +365,14 @@ function Request(props: {
           <span class="rule mono">{request.deniedBy}</span>
         </dd>
         <dt>For</dt>
-        <dd class="mono wrap">{request.resource}</dd>
+        <dd class="mono wrap">{readable(request.resource)}</dd>
       </dl>
       <p class="reason">
         The agent says: <q>{request.reason}</q>
       </p>
       <p class="meta">
-        Refused by budget rule {request.deniedBy}. The agent wants it for{" "}
-        <span class="mono">{request.resource}</span>, which nobody has checked. An approval covers
-        the amount and the vendor above, nothing else.
+        An approval is for this amount and this vendor, once. Nothing the agent buys with it has
+        been checked.
       </p>
       {problem && (
         <p class="meta warn-text" role="note">
@@ -386,6 +394,7 @@ function Request(props: {
           <button
             class="primary big"
             disabled={!props.act.ready || problem !== undefined}
+            title={props.act.ready ? undefined : "Set up the lead passkey to approve"}
             onClick={() => props.act.sign({ type: "approve", requestId: request.id })}
           >
             {waiting ? (

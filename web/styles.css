@@ -137,6 +137,11 @@ h2 {
 .chip:not(.acct) {
   padding-right: 11px;
 }
+.chip.acct a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .chip .dot {
   width: 7px;
   height: 7px;
