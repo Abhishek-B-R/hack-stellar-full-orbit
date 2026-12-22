@@ -11,6 +11,8 @@ export class ApprovalRequestError extends Error {
   }
 }
 
+const CONSOLE_TIMEOUT_MS = 20_000;
+
 /** Client for the approval endpoints of the team console, used by agents. */
 export class ApprovalClient {
   constructor(
@@ -44,7 +46,11 @@ export class ApprovalClient {
   private async call(path: string, init?: RequestInit): Promise<RequestView> {
     let response: Response;
     try {
-      response = await fetch(new URL(path, this.consoleUrl), init);
+      // A console that accepts the connection and never answers must not hang the tool call.
+      response = await fetch(new URL(path, this.consoleUrl), {
+        ...init,
+        signal: AbortSignal.timeout(CONSOLE_TIMEOUT_MS),
+      });
     } catch {
       throw new ApprovalRequestError(`the team console at ${this.consoleUrl} is not reachable`);
     }
