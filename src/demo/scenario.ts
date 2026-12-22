@@ -1,59 +1,76 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { AgentWallet } from "../agent/wallet.js";
 import { rootPath } from "../config.js";
 import type { RequestView } from "../console/app.js";
 import type { Catalog } from "../gateway/app.js";
-import { txUrl } from "../stellar/network.js";
-import type { RunningServices } from "./services.js";
-import type { DemoEnvironment } from "./setup.js";
+import { rpcServer, txUrl } from "../stellar/network.js";
+import {
+  captureResources,
+  submitRefusedTransfer,
+  type AccountTransfer,
+} from "../stellar/refused.js";
+import { agentSigner } from "../stipend/auth.js";
+import { STIPEND_ERRORS, type StipendErrorName } from "../stipend/errors.js";
+import { toUnits } from "../stipend/units.js";
+import type { EvidenceRow } from "./evidence.js";
+import { ScriptedLead } from "./lead.js";
 import { bold, dim, green, heading, red, step, yellow } from "./print.js";
+import type { RunningServices } from "./services.js";
+import type { DemoAgent, DemoEnvironment } from "./setup.js";
 
 export interface ScenarioOptions {
-  /** Wait for the owner to click in the console instead of approving automatically. */
+  /** Wait for a person to approve in the console instead of the scripted passkey. */
   readonly interactive: boolean;
 }
 
 const POLL_MS = 2_000;
 const APPROVAL_WAIT_MS = 10 * 60_000;
+/** `UnvalidatedContext` of the OpenZeppelin smart account: the rule is past its expiry. */
+const EXPIRED_RULE_ERROR = 3002;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Budget {
-  perCallLimit: string;
-  asset: string;
-  accountBalance: string;
-  periodBudget: { limit: string; spent: string };
-  lifetimeBudget: { limit: string; spent: string };
+  agent: string;
+  teamBalance: string;
+  perCallLimitUsd: string;
+  budget: { limitUsd: string; spentUsd: string; leftUsd: string };
   spentThroughApprovals: string;
-  payments: number;
 }
 
 interface Purchase {
-  result?: { result: unknown };
-  payment?: { amount: string; authorizedBy: string; transaction: string };
+  result?: unknown;
+  payment?: { amount: string; usdCharged: string; authorizedBy: string; transaction: string };
   paid?: false;
   refusedBy?: string;
   message?: string;
-  nextStep?: string;
 }
 
 /**
  * Runs the scripted agent: a plain MCP client that talks to the Stipend MCP
- * server over stdio, exactly as a model-driven agent would, and walks through
- * allowed payments, refusals, an approval and a freeze.
+ * server over stdio, exactly as a model-driven agent would. It walks through
+ * payments inside the budget, every kind of refusal, a passkey approval and a
+ * freeze, and returns the transaction behind each of them.
  */
 export async function runScenario(
   environment: DemoEnvironment,
   services: RunningServices,
   options: ScenarioOptions,
-): Promise<void> {
+): Promise<EvidenceRow[]> {
+  const { account, research, contractor, orbitData, ledgerLens, token, feePayer } = environment;
+  const lead = new ScriptedLead(services.consoleUrl, services.consoleToken, environment.lead);
+  const evidence: EvidenceRow[] = [];
+  const record = (step: string, outcome: string, txHash: string) =>
+    evidence.push({ step, outcome, txHash });
+
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", "tsx", rootPath("src/mcp/main.ts")],
     cwd: rootPath("."),
     env: {
       ...(process.env as Record<string, string>),
-      STIPEND_ACCOUNT_ID: environment.state.accountId,
-      STIPEND_AGENT_SECRET: environment.state.agentSecret,
+      STIPEND_ACCOUNT_ID: account.contractId,
+      STIPEND_AGENT_SECRET: research.keypair.secret(),
       STIPEND_GATEWAY_URL: services.gatewayUrl,
       STIPEND_CONSOLE_URL: services.consoleUrl,
     },
@@ -71,26 +88,14 @@ export async function runScenario(
     return JSON.parse(text) as T;
   };
 
-  /** Performs an owner action through the console API, as the console UI does. */
-  const asOwner = async <T>(path: string, body: unknown): Promise<T> => {
-    const response = await fetch(new URL(path, services.consoleUrl), {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-console-token": services.ownerToken },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw new Error(`owner action ${path} failed: ${await response.text()}`);
-    return (await response.json()) as T;
-  };
-
   const buy = async (name: string, args: Record<string, unknown>): Promise<Purchase> => {
     const shown = Object.keys(args).length ? ` ${JSON.stringify(args)}` : "";
     step(`agent calls ${bold(name)}${dim(shown)}`);
     const purchase = await call<Purchase>("call_paid_tool", { name, arguments: args });
     if (purchase.payment) {
-      console.log(
-        `    ${green("paid")} ${purchase.payment.amount} (${purchase.payment.authorizedBy})  ${dim(txUrl(purchase.payment.transaction))}`,
-      );
-      console.log(`    ${dim(summarize(purchase.result?.result))}`);
+      const { amount, authorizedBy, transaction } = purchase.payment;
+      console.log(`    ${green("paid")} ${amount} (${authorizedBy})  ${dim(txUrl(transaction))}`);
+      console.log(`    ${dim(summarize(purchase.result))}`);
     } else {
       console.log(
         `    ${red("refused")} by rule ${bold(purchase.refusedBy ?? "?")}: ${purchase.message}`,
@@ -98,19 +103,60 @@ export async function runScenario(
     }
     return purchase;
   };
+  const expectPaid = async (name: string, args: Record<string, unknown>) => {
+    const { payment } = await buy(name, args);
+    if (!payment) throw new Error(`expected ${name} to be paid for`);
+    return payment;
+  };
+  const expectRefused = async (
+    name: string,
+    args: Record<string, unknown>,
+    rule: StipendErrorName,
+  ) => {
+    const { refusedBy } = await buy(name, args);
+    if (refusedBy !== rule) {
+      throw new Error(`expected ${name} to be refused by ${rule}, got ${refusedBy ?? "a payment"}`);
+    }
+  };
 
-  const showBudget = async (): Promise<Budget> => {
-    const budget = await call<Budget>("get_budget");
+  const transferBy = (signer: DemoAgent, payee: string, amount: bigint): AccountTransfer => ({
+    accountId: account.contractId,
+    ruleId: signer.ruleId,
+    signer: agentSigner(account.contracts.ed25519VerifierId, signer.keypair),
+    token: token.contractId,
+    payee,
+    amount,
+  });
+  /** The same payment again, by an agent that ignores the refusal and goes to the network. */
+  const force = async (
+    transfer: AccountTransfer,
+    expectedError: number,
+    template = captureResources(transferBy(research, orbitData.publicKey(), 1n), feePayer),
+  ): Promise<string> => {
+    step("a hijacked agent skips the check, signs anyway and submits straight to Stellar");
+    const refused = await submitRefusedTransfer(transfer, await template, expectedError, feePayer);
     console.log(
-      `    period ${budget.periodBudget.spent}/${budget.periodBudget.limit}, ` +
-        `lifetime ${budget.lifetimeBudget.spent}/${budget.lifetimeBudget.limit}, ` +
-        `per call up to ${budget.perCallLimit}, approved one-offs ${budget.spentThroughApprovals} ` +
-        `${budget.asset}; account holds ${budget.accountBalance} ${budget.asset}`,
+      `    ${red("failed on chain")} with contract error ${bold(String(refused.errorCode))}  ${dim(txUrl(refused.hash))}`,
     );
-    return budget;
+    return refused.hash;
+  };
+
+  const showBudget = async (): Promise<void> => {
+    const state = await call<Budget>("get_budget");
+    console.log(
+      `    ${state.agent}: $${state.budget.spentUsd} of $${state.budget.limitUsd} spent this month, ` +
+        `up to $${state.perCallLimitUsd} per call, ${state.spentThroughApprovals} through approvals; ` +
+        `team account holds ${state.teamBalance}`,
+    );
   };
 
   try {
+    record(
+      "Policy created",
+      `The lead's passkey gives \`${research.label}\` $0.50 a month, $0.40 per call, one vendor`,
+      research.createdTx,
+    );
+
     heading("1. The agent discovers what it can buy and what it may spend");
     step("agent calls list_paid_tools");
     const catalog = await call<Catalog>("list_paid_tools");
@@ -122,78 +168,154 @@ export async function runScenario(
     step("agent calls get_budget");
     await showBudget();
 
-    heading("2. Payments inside the policy settle on Stellar without anyone signing off");
-    await buy("oracle_price", { symbol: "XLM" });
-    await buy("fx_rate", { currency: "EUR" });
-    await buy("account_profile", { address: environment.orbitData.publicKey() });
-    await buy("storage_costs", {});
-
-    heading("3. A premium tool costs more than the per-call limit");
+    heading("2. Paid calls inside the budget settle in USDC without anyone signing off");
+    const first = await expectPaid("oracle_price", { symbol: "XLM" });
+    record(
+      "Paid call",
+      `x402 payment of ${first.amount} for \`oracle_price\`, charged as $${first.usdCharged} at the Reflector price`,
+      first.transaction,
+    );
+    await expectPaid("account_profile", { address: orbitData.publicKey() });
     const brief = { symbols: "XLM,BTC,ETH" };
-    const refused = await buy("market_brief", brief);
-    if (!refused.refusedBy) throw new Error("expected the premium call to be refused");
+    await expectPaid("market_brief", brief);
 
+    heading("3. Over budget: a second brief would exceed the monthly budget");
+    const briefPrice = catalog.tools.find((tool) => tool.name === "market_brief")?.price.amount;
+    if (!briefPrice) throw new Error("the catalog has no market_brief");
+    await expectRefused("market_brief", brief, "OverPeriodLimit");
+    const overBudget = await force(
+      transferBy(research, orbitData.publicKey(), toUnits(briefPrice)),
+      errorCode("OverPeriodLimit"),
+    );
+    record(
+      "Over-budget rejection",
+      `Second ${briefPrice} USDC payment fails in \`__check_auth\` with \`OverPeriodLimit\` (policy error ${errorCode("OverPeriodLimit")})`,
+      overBudget,
+    );
+
+    heading("4. The lead approves that one payment with a passkey");
     step("agent calls request_approval");
     const asked = await call<{ requestId: string }>("request_approval", {
       name: "market_brief",
       arguments: brief,
-      reason:
-        "The user asked for a market overview; this brief covers all three assets in one call.",
+      reason: "Prices moved since the first brief; the report needs fresh numbers for all three.",
     });
-    console.log(`    request ${asked.requestId} is waiting in the owner console`);
-
+    console.log(`    request ${asked.requestId} is waiting in the team console`);
     if (options.interactive) {
       console.log(
-        yellow(`\n    Open ${services.consoleUrl} and click "Approve once" to continue.\n`),
+        yellow(
+          `\n    Open ${services.consoleUrl}, click "Set up passkey" once, then "Approve once".\n`,
+        ),
       );
     } else {
-      step("owner approves this one payment (an on-chain transaction)");
-      const approved = await asOwner<RequestView>(`/api/requests/${asked.requestId}/approve`, {});
-      console.log(`    ${green("approved")}  ${dim(txUrl(approved.approvalTx ?? ""))}`);
+      step("lead approves; the passkey signs the exact vendor and amount");
+      await lead.perform({ type: "approve", requestId: asked.requestId });
     }
-    const deadline = Date.now() + APPROVAL_WAIT_MS;
-    for (;;) {
-      const { status } = await call<{ status: string }>("check_approval", {
-        requestId: asked.requestId,
-      });
-      if (status === "approved") break;
-      if (status === "denied") {
-        console.log(
-          `    ${red("the owner denied the request")}; the agent moves on without the brief`,
-        );
-        break;
-      }
-      if (Date.now() > deadline) throw new Error("timed out waiting for the owner to answer");
+    const approvalTx = await waitForApproval(services, asked.requestId);
+    if (approvalTx) {
+      console.log(`    ${green("approved")}  ${dim(txUrl(approvalTx))}`);
+      record(
+        "Passkey approval",
+        "One-time approval for exactly that vendor and amount",
+        approvalTx,
+      );
+      const approved = await expectPaid("market_brief", brief);
+      record(
+        "Approved call",
+        `x402 payment of ${approved.amount} that uses the approval up`,
+        approved.transaction,
+      );
+      await expectRefused("market_brief", brief, "OverPeriodLimit");
+    } else {
+      console.log(`    ${red("the lead denied the request")}; the agent moves on without it`);
+    }
+
+    heading("5. Blocked vendor: Ledger Lens is not on the allowlist");
+    await expectRefused(
+      "asset_report",
+      { code: token.code, issuer: token.issuer },
+      "PayeeNotAllowed",
+    );
+    const blocked = await force(
+      transferBy(research, ledgerLens.publicKey(), toUnits("0.01")),
+      errorCode("PayeeNotAllowed"),
+    );
+    record(
+      "Blocked vendor",
+      `Payment to a vendor off the allowlist fails with \`PayeeNotAllowed\` (policy error ${errorCode("PayeeNotAllowed")})`,
+      blocked,
+    );
+
+    heading("6. Expired policy: the contractor's key has run out");
+    step(`waiting for ledger ${contractor.validUntil + 1}`);
+    while ((await rpcServer(account.network).getLatestLedger()).sequence <= contractor.validUntil) {
       await sleep(POLL_MS);
     }
-    await buy("market_brief", brief);
-
-    heading("4. A seller that is not on the allowlist cannot be paid");
-    await buy("asset_report", {
-      code: environment.state.token.code,
-      issuer: environment.state.token.issuer,
+    const wallet = new AgentWallet({
+      accountId: account.contractId,
+      contracts: account.contracts,
+      agent: contractor.keypair,
+      network: account.network,
     });
-
-    heading("5. The owner freezes the agent; its key stops working at once");
-    const agentKey = Buffer.from(environment.agent.rawPublicKey()).toString("hex");
-    step("owner freezes the agent");
-    const frozen = await asOwner<{ txHash: string }>(`/api/agents/${agentKey}/freeze`, {
-      frozen: true,
+    const price = toUnits("0.002");
+    const quote = await wallet.quote({
+      token: token.contractId,
+      payee: orbitData.publicKey(),
+      amount: price,
     });
-    console.log(`    ${dim(txUrl(frozen.txHash))}`);
-    await buy("oracle_price", { symbol: "BTC" });
-    step("owner unfreezes the agent");
-    const thawed = await asOwner<{ txHash: string }>(`/api/agents/${agentKey}/freeze`, {
-      frozen: false,
-    });
-    console.log(`    ${dim(txUrl(thawed.txHash))}`);
-    await buy("oracle_price", { symbol: "BTC" });
+    if (quote.allowed || quote.denial.reason !== "Expired") {
+      throw new Error("expected the contractor's key to have expired");
+    }
+    console.log(`    ${red("refused")} by rule ${bold("Expired")}: ${quote.denial.message}`);
+    const expired = await force(
+      transferBy(contractor, orbitData.publicKey(), price),
+      EXPIRED_RULE_ERROR,
+      Promise.resolve(environment.contractorTemplate),
+    );
+    record(
+      "Expired policy",
+      `Allowed vendor, budget left, but the key is past its last ledger: smart account error ${EXPIRED_RULE_ERROR}`,
+      expired,
+    );
 
-    heading("6. Where the agent stands afterwards");
+    heading("7. The lead freezes the agent; its key stops working at once");
+    const { ruleId } = research;
+    step("lead freezes the agent with the passkey");
+    const frozen = await lead.perform({ type: "freeze", ruleId, frozen: true });
+    console.log(`    ${dim(txUrl(frozen))}`);
+    record("Agent frozen", "The lead's passkey stops the agent", frozen);
+    await expectRefused("oracle_price", { symbol: "BTC" }, "Frozen");
+    step("lead unfreezes the agent");
+    console.log(`    ${dim(txUrl(await lead.perform({ type: "freeze", ruleId, frozen: false })))}`);
+
+    heading("8. Where the team stands afterwards");
     await showBudget();
+    return evidence;
   } finally {
     await agent.close();
   }
+}
+
+/** Waits for the lead's answer. Returns the approval transaction, or undefined when denied. */
+async function waitForApproval(
+  services: RunningServices,
+  requestId: string,
+): Promise<string | undefined> {
+  const deadline = Date.now() + APPROVAL_WAIT_MS;
+  for (;;) {
+    const response = await fetch(new URL(`/api/requests/${requestId}`, services.consoleUrl));
+    if (!response.ok) throw new Error(`the console answered ${response.status}`);
+    const request = (await response.json()) as RequestView;
+    if (request.status === "approved" && request.approvalTx) return request.approvalTx;
+    if (request.status === "denied") return undefined;
+    if (Date.now() > deadline) throw new Error("timed out waiting for the lead to answer");
+    await sleep(POLL_MS);
+  }
+}
+
+function errorCode(name: StipendErrorName): number {
+  const code = Object.entries(STIPEND_ERRORS).find(([, entry]) => entry.name === name)?.[0];
+  return Number(code);
 }
 
 /** One-line rendering of a tool result for the terminal. */

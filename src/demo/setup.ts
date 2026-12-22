@@ -1,221 +1,211 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Keypair, scValToNative } from "@stellar/stellar-sdk";
 import { rootPath } from "../config.js";
-import { ensureCode } from "../deploy/code.js";
+import { ensureDeployment, keepAlive, type Deployment } from "../deploy/deployment.js";
 import { addTrustline, fundWithFriendbot } from "../stellar/accounts.js";
-import {
-  acquireStablecoin,
-  assetOf,
-  tokenBalance,
-  transferToken,
-  type TokenInfo,
-} from "../stellar/assets.js";
+import { TESTNET_USDC, acquireUsdc, transferToken, type TokenInfo } from "../stellar/assets.js";
 import { TESTNET, rpcServer, type NetworkConfig } from "../stellar/network.js";
-import { StipendAccount, agentKeyOf } from "../stipend/account.js";
-import type { Policy } from "../stipend/types.js";
+import { captureResources } from "../stellar/refused.js";
+import type { SubmittedTx } from "../stellar/tx.js";
+import {
+  LEAD_RULE_ID,
+  StipendAccount,
+  agentKeyOf,
+  sharedContracts,
+  type LeadContext,
+} from "../stipend/account.js";
+import { agentSigner } from "../stipend/auth.js";
+import { SoftwarePasskey } from "../stipend/passkey.js";
+import type { BudgetParams, RawContextRule } from "../stipend/types.js";
 import { toUnits } from "../stipend/units.js";
 
-const STATE_FILE = rootPath(".stipend/demo.json");
-const STATE_VERSION = 1;
+export const STATE_FILE = ".stipend/demo.json";
 const LEDGERS_PER_DAY = 17_280;
+const MONTH_LEDGERS = 30 * LEDGERS_PER_DAY;
 
-/** The demo agent's policy, in the stablecoin. Chosen so that one run shows every rule. */
-export const DEMO_POLICY = {
-  label: "research-agent",
-  perCallLimit: "0.01",
-  periodLimit: "0.05",
-  totalLimit: "0.25",
-  funding: "3",
+/** Reflector's crypto price feed on testnet, quoting in USD. */
+export const PRICING = {
+  oracle: "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+  oracleAsset: "USDC",
+  /** Reflector updates every five minutes; an hour tolerates a short outage. */
+  maxPriceAge: 3_600,
 } as const;
 
-/** What one scripted run needs: budget for its in-policy calls and balance for all of them. */
-const RUN_BUDGET = { policy: "0.02", balance: "1" } as const;
+/** The research agent's budget in US dollars. Sized so that one run reaches the limit. */
+export const DEMO_BUDGET = {
+  label: "research-agent",
+  perCallUsd: "0.40",
+  monthlyUsd: "0.50",
+  validDays: 30,
+} as const;
+/** USDC the team account starts with. */
+const FUNDING = "1.5";
+/** Lifetime of the contractor's key: about half a minute, so the run can watch it expire. */
+const CONTRACTOR_LEDGERS = 6;
 
-/**
- * Everything one demo environment consists of. Secrets here belong to
- * throwaway testnet accounts funded by Friendbot; the file is git-ignored.
- */
-export interface DemoState {
-  readonly version: number;
-  readonly createdAt: string;
-  readonly ownerSecret: string;
-  readonly agentSecret: string;
-  readonly facilitatorSecret: string;
-  /** Sellers behind the paid API. The agent's policy allows only the first. */
-  readonly orbitDataSecret: string;
-  readonly ledgerLensSecret: string;
-  readonly accountId: string;
+/** Resources of an allowed payment, used to submit one that will be refused. */
+export type PaymentTemplate = Awaited<ReturnType<typeof captureResources>>;
+
+export interface DemoAgent {
+  readonly label: string;
+  readonly keypair: Keypair;
+  readonly ruleId: number;
+  /** Transaction that created the agent's budget. */
+  readonly createdTx: string;
+  /** Last ledger on which the key works. */
+  readonly validUntil: number;
+}
+
+/** Everything one demo run works with. All keys are throwaway testnet keys. */
+export interface DemoEnvironment {
+  readonly deployment: Deployment;
+  readonly account: StipendAccount;
   readonly token: TokenInfo;
   /** Ledger the account was created on. */
   readonly startLedger: number;
-  readonly transactions: {
-    readonly deployAccount: string;
-    readonly fundAccount: string;
-    readonly setAgent: string;
-  };
-}
-
-export interface DemoEnvironment {
-  readonly state: DemoState;
-  readonly owner: Keypair;
-  readonly agent: Keypair;
+  readonly lead: SoftwarePasskey;
+  /** Pays network fees; has no rights on the account. */
+  readonly feePayer: Keypair;
   readonly facilitator: Keypair;
+  /** Sellers behind the paid API. The agents' budgets allow only the first. */
   readonly orbitData: Keypair;
   readonly ledgerLens: Keypair;
-  readonly account: StipendAccount;
-  /** True when this call created the environment rather than reusing a saved one. */
-  readonly fresh: boolean;
+  readonly research: DemoAgent;
+  readonly contractor: DemoAgent;
+  readonly contractorTemplate: PaymentTemplate;
+  readonly deployTx: string;
 }
 
-type Log = (message: string) => void;
-
-function toEnvironment(state: DemoState, fresh: boolean, network: NetworkConfig): DemoEnvironment {
+export function leadContext(environment: {
+  readonly account: StipendAccount;
+  readonly lead: SoftwarePasskey;
+  readonly feePayer: Keypair;
+}): LeadContext {
   return {
-    state,
-    owner: Keypair.fromSecret(state.ownerSecret),
-    agent: Keypair.fromSecret(state.agentSecret),
-    facilitator: Keypair.fromSecret(state.facilitatorSecret),
-    orbitData: Keypair.fromSecret(state.orbitDataSecret),
-    ledgerLens: Keypair.fromSecret(state.ledgerLensSecret),
-    account: new StipendAccount(state.accountId, network),
-    fresh,
+    signer: environment.lead.accountSigner(environment.account.contracts.webauthnVerifierId),
+    ruleId: LEAD_RULE_ID,
+    feePayer: environment.feePayer,
   };
 }
 
-function readState(): DemoState | undefined {
-  try {
-    const state = JSON.parse(readFileSync(STATE_FILE, "utf8")) as DemoState;
-    return state.version === STATE_VERSION ? state : undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+/** Id of the context rule a rule-creating transaction returned. */
+export function createdRuleId(tx: SubmittedTx): number {
+  if (!tx.returnValue) throw new Error("the transaction returned no context rule");
+  return (scValToNative(tx.returnValue) as RawContextRule).id;
 }
 
 /**
- * A saved environment is reusable while another full run fits: the agent is
- * registered and not frozen, its key has time left, and both the account
- * balance and the remaining budgets cover what one run spends.
+ * Creates a complete demo team on testnet from nothing: Friendbot accounts,
+ * USDC from the DEX, a team account controlled by a passkey, and two agents
+ * with budgets, one of them on a key that is about to expire.
  */
-async function stillUsable(state: DemoState, network: NetworkConfig): Promise<boolean> {
-  try {
-    const account = new StipendAccount(state.accountId, network);
-    const [agent, balance, { sequence }] = await Promise.all([
-      account.agent(agentKeyOf(Keypair.fromSecret(state.agentSecret))),
-      tokenBalance(state.token.contractId, state.accountId, network),
-      rpcServer(network).getLatestLedger(),
-    ]);
-    if (!agent || agent.frozen) return false;
-    const { policy, usage } = agent;
-    const periodOver = sequence - usage.periodStart >= policy.periodLedgers;
-    const periodLeft = policy.periodLimit - (periodOver ? 0n : usage.periodSpent);
-    const totalLeft = policy.totalLimit - usage.totalSpent;
-    const perRun = toUnits(RUN_BUDGET.policy);
-    return (
-      // Leave at least an hour so the run does not expire halfway through.
-      policy.validUntil > sequence + 720 &&
-      balance >= toUnits(RUN_BUDGET.balance) &&
-      periodLeft >= perRun &&
-      totalLeft >= perRun
-    );
-  } catch {
-    return false;
-  }
-}
+export async function provision(
+  consoleOrigin: string,
+  log: (message: string) => void,
+  network: NetworkConfig = TESTNET,
+): Promise<DemoEnvironment> {
+  log("checking that the contracts are live on testnet");
+  const deployment = await ensureDeployment(network, log);
+  await keepAlive(deployment, { minDays: 1, targetDays: 7 }, network, log);
+  const contracts = sharedContracts(deployment);
 
-/**
- * Creates a complete demo environment on testnet from nothing: five Friendbot
- * accounts, a stablecoin balance, a stipend account holding it and one agent
- * with a policy.
- */
-async function provision(network: NetworkConfig, log: Log): Promise<DemoState> {
-  log("checking that the contract code is live on testnet");
-  const code = await ensureCode(network);
-
-  const owner = Keypair.random();
-  const agent = Keypair.random();
+  const feePayer = Keypair.random();
   const facilitator = Keypair.random();
   const orbitData = Keypair.random();
   const ledgerLens = Keypair.random();
+  const lead = SoftwarePasskey.generate(consoleOrigin);
 
-  log("creating owner, facilitator and two seller accounts with Friendbot");
+  log("creating accounts with Friendbot and buying testnet USDC on the Stellar DEX");
   await Promise.all(
-    [owner, facilitator, orbitData, ledgerLens].map((keypair) =>
+    [feePayer, facilitator, orbitData, ledgerLens].map((keypair) =>
       fundWithFriendbot(keypair.publicKey(), network),
     ),
   );
+  const [token] = await Promise.all([
+    acquireUsdc(feePayer, "2", network),
+    addTrustline(orbitData, TESTNET_USDC, network),
+    addTrustline(ledgerLens, TESTNET_USDC, network),
+  ]);
 
-  log("buying testnet USDC for the owner on the Stellar DEX");
-  const token = await acquireStablecoin(owner, "4", network);
-  if (!token.isCircleUsdc) {
-    log(`the DEX had no USDC liquidity; using a stand-in token ${token.code} issued for this run`);
-  }
-  await Promise.all(
-    [orbitData, ledgerLens].map((seller) => addTrustline(seller, assetOf(token), network)),
-  );
-
-  log("deploying the owner's stipend account");
-  const { account, txHash: deployAccount } = await StipendAccount.deploy(
-    code.wasmHash,
-    owner,
-    network,
-  );
+  log("deploying the team account, controlled by the lead's passkey");
   const { sequence: startLedger } = await rpcServer(network).getLatestLedger();
+  const { account, txHash: deployTx } = await StipendAccount.deploy({
+    wasmHash: deployment.code.stipend_account.wasmHash,
+    lead: lead.accountSigner(contracts.webauthnVerifierId).signer,
+    contracts,
+    feePayer,
+    network,
+  });
+  await transferToken(feePayer, token.contractId, account.contractId, toUnits(FUNDING), network);
 
-  log(`funding the account with ${DEMO_POLICY.funding} ${token.code}`);
-  const fundAccount = await transferToken(
-    owner,
-    token.contractId,
-    account.contractId,
-    toUnits(DEMO_POLICY.funding),
+  const params: BudgetParams = {
+    ...PRICING,
+    payees: [orbitData.publicKey()],
+    perCallUsd: toUnits(DEMO_BUDGET.perCallUsd),
+    periodUsd: toUnits(DEMO_BUDGET.monthlyUsd),
+    periodLedgers: MONTH_LEDGERS,
+  };
+  const context = leadContext({ account, lead, feePayer });
+  const hire = async (label: string, lifetime: number): Promise<DemoAgent> => {
+    const keypair = Keypair.random();
+    const { sequence } = await rpcServer(network).getLatestLedger();
+    const validUntil = sequence + lifetime;
+    const tx = await account.submit(
+      account.addAgentCall({
+        agentKey: agentKeyOf(keypair),
+        label,
+        token: token.contractId,
+        validUntil,
+        params,
+      }),
+      context,
+    );
+    return { label, keypair, ruleId: createdRuleId(tx), createdTx: tx.hash, validUntil };
+  };
+
+  log("the lead gives two agents a budget, signed with the passkey");
+  const lifetime = DEMO_BUDGET.validDays * LEDGERS_PER_DAY;
+  const research = await hire(DEMO_BUDGET.label, lifetime);
+  await account.prepayAgentStorage(research.ruleId, lifetime, feePayer);
+  const contractor = await hire("contractor-agent", CONTRACTOR_LEDGERS);
+  // Only while the key is still valid can its payment be simulated.
+  const contractorTemplate = await captureResources(
+    {
+      accountId: account.contractId,
+      ruleId: contractor.ruleId,
+      signer: agentSigner(contracts.ed25519VerifierId, contractor.keypair),
+      token: token.contractId,
+      payee: orbitData.publicKey(),
+      amount: 1n,
+    },
+    feePayer,
     network,
   );
 
-  log("registering the agent key with its spending policy");
-  const policy: Policy = {
-    token: token.contractId,
-    payees: [orbitData.publicKey()],
-    perCallLimit: toUnits(DEMO_POLICY.perCallLimit),
-    periodLimit: toUnits(DEMO_POLICY.periodLimit),
-    periodLedgers: LEDGERS_PER_DAY,
-    totalLimit: toUnits(DEMO_POLICY.totalLimit),
-    validUntil: startLedger + LEDGERS_PER_DAY,
+  // For pointing your own MCP client at this team while the demo is running.
+  const file = rootPath(STATE_FILE);
+  mkdirSync(dirname(file), { recursive: true });
+  const saved = {
+    note: "Throwaway testnet keys of the last demo run. Never fund these on mainnet.",
+    STIPEND_ACCOUNT_ID: account.contractId,
+    STIPEND_AGENT_SECRET: research.keypair.secret(),
   };
-  const setAgent = await account.setAgent(owner, agentKeyOf(agent), DEMO_POLICY.label, policy);
+  writeFileSync(file, `${JSON.stringify(saved, null, 2)}\n`, { mode: 0o600 });
 
   return {
-    version: STATE_VERSION,
-    createdAt: new Date().toISOString(),
-    ownerSecret: owner.secret(),
-    agentSecret: agent.secret(),
-    facilitatorSecret: facilitator.secret(),
-    orbitDataSecret: orbitData.secret(),
-    ledgerLensSecret: ledgerLens.secret(),
-    accountId: account.contractId,
+    deployment,
+    account,
     token,
-    // The account cannot have paid anything before it existed; a small margin
-    // covers the ledgers that closed while it was being deployed.
-    startLedger: startLedger - 5,
-    transactions: { deployAccount, fundAccount, setAgent: setAgent.hash },
+    startLedger,
+    lead,
+    feePayer,
+    facilitator,
+    orbitData,
+    ledgerLens,
+    research,
+    contractor,
+    contractorTemplate,
+    deployTx,
   };
-}
-
-/**
- * Returns a ready demo environment, reusing the one saved in `.stipend/` when
- * it is still usable and creating a new one otherwise.
- */
-export async function loadOrProvision(
-  log: Log,
-  options: { fresh?: boolean; network?: NetworkConfig } = {},
-): Promise<DemoEnvironment> {
-  const network = options.network ?? TESTNET;
-  if (!options.fresh) {
-    const saved = readState();
-    if (saved && (await stillUsable(saved, network))) return toEnvironment(saved, false, network);
-  }
-  const state = await provision(network, log);
-  mkdirSync(dirname(STATE_FILE), { recursive: true });
-  writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  return toEnvironment(state, true, network);
 }
