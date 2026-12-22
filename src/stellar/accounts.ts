@@ -7,7 +7,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { TESTNET, horizonServer, rpcServer, type NetworkConfig } from "./network.js";
-import { sendAndConfirm, type SubmittedTx } from "./tx.js";
+import { TransactionFailedError, sendAndConfirm, type SubmittedTx } from "./tx.js";
 
 const FRIENDBOT_ATTEMPTS = 4;
 const TX_TIMEOUT_SECONDS = 120;
@@ -92,18 +92,54 @@ export async function buyWithXlm(
   const path = best.path.map((hop) =>
     hop.asset_type === "native" ? Asset.native() : new Asset(hop.asset_code, hop.asset_issuer),
   );
-  return submitClassic(
-    buyer,
-    [
-      Operation.pathPaymentStrictReceive({
-        sendAsset: Asset.native(),
-        sendMax,
-        destination: buyer.publicKey(),
-        destAsset: asset,
-        destAmount: amount,
-        path,
-      }),
-    ],
-    network,
-  );
+  try {
+    return await submitClassic(
+      buyer,
+      [
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax,
+          destination: buyer.publicKey(),
+          destAsset: asset,
+          destAmount: amount,
+          path,
+        }),
+      ],
+      network,
+    );
+  } catch (error) {
+    // The quote can go stale between the path lookup and the trade.
+    if (error instanceof TransactionFailedError) throw new NoLiquidityError(asset, amount);
+    throw error;
+  }
+}
+
+const STROOPS_PER_XLM = 10_000_000n;
+
+/** Spendable XLM balance of an account, in stroops. */
+export async function xlmBalance(publicKey: string, network: NetworkConfig = TESTNET): Promise<bigint> {
+  const account = await horizonServer(network).loadAccount(publicKey);
+  const native = account.balances.find((balance) => balance.asset_type === "native");
+  return native ? BigInt(Math.round(Number(native.balance) * Number(STROOPS_PER_XLM))) : 0n;
+}
+
+/**
+ * Raises the XLM balance of `target` to at least `stroops` by creating
+ * Friendbot accounts and merging them into it. Used when storage rent on
+ * testnet makes a transaction cost more than one Friendbot grant.
+ */
+export async function ensureXlm(
+  target: string,
+  stroops: bigint,
+  network: NetworkConfig = TESTNET,
+): Promise<void> {
+  const MAX_DONORS = 12;
+  for (let donors = 0; (await xlmBalance(target, network)) < stroops; donors++) {
+    if (donors >= MAX_DONORS) {
+      throw new Error(`could not raise ${stroops} stroops for ${target} from Friendbot`);
+    }
+    const donor = Keypair.random();
+    await fundWithFriendbot(donor.publicKey(), network);
+    await submitClassic(donor, [Operation.accountMerge({ destination: target })], network);
+  }
 }

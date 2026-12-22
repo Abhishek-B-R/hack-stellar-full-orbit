@@ -134,6 +134,19 @@ function innerForFeeBump(
   );
 }
 
+/** Simulates a host function and returns the resource fee it would need, in stroops. */
+export async function estimateResourceFee(
+  func: xdr.HostFunction,
+  source: string,
+  network: NetworkConfig = TESTNET,
+): Promise<bigint> {
+  const server = rpcServer(network);
+  const account = await server.getAccount(source);
+  const op = Operation.invokeHostFunction({ func, auth: [] });
+  const sim = requireSuccess(await server.simulateTransaction(buildTx(account, op, network)));
+  return BigInt(sim.minResourceFee);
+}
+
 /**
  * Simulates, signs and submits a single Soroban host function operation.
  *
