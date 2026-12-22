@@ -3,8 +3,13 @@ import { x402Client, x402HTTPClient } from "@x402/core/client";
 import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
 import { tokenBalance } from "../stellar/assets.js";
-import { TESTNET, type NetworkConfig } from "../stellar/network.js";
-import { StipendAccount, agentKeyOf } from "../stipend/account.js";
+import { TESTNET, rpcServer, type NetworkConfig } from "../stellar/network.js";
+import {
+  StipendAccount,
+  agentKeyOf,
+  type Quote,
+  type SharedContracts,
+} from "../stipend/account.js";
 import { PolicyDeniedError } from "../stipend/errors.js";
 import { createStipendSigner } from "../stipend/signer.js";
 import type { AgentState, Route } from "../stipend/types.js";
@@ -24,8 +29,10 @@ export interface Invoice {
 /** Proof that an invoice was paid on chain. */
 export interface Receipt extends Invoice {
   readonly txHash: string;
-  /** Whether the standing policy or a one-time approval authorized it. */
+  /** Whether the standing budget or a one-time approval authorized it. */
   readonly route: Route;
+  /** USD units charged to the budget; zero for an approved one-off. */
+  readonly usd: bigint;
 }
 
 /** The account refused to pay an invoice. Nothing was signed and nothing was spent. */
@@ -54,8 +61,10 @@ export interface PaidResponse {
 }
 
 export interface AgentWalletOptions {
-  /** Address of the stipend account contract the agent spends from. */
+  /** Address of the team smart account the agent spends from. */
   readonly accountId: string;
+  /** Policy and verifier contracts the account uses. */
+  readonly contracts: SharedContracts;
   /** The agent's session key. It holds no funds. */
   readonly agent: Keypair;
   readonly network?: NetworkConfig;
@@ -63,41 +72,65 @@ export interface AgentWalletOptions {
 
 /**
  * The agent's side of Stipend: an HTTP client that pays x402 invoices from a
- * stipend account.
+ * team smart account.
  *
- * Before signing anything it asks the account contract whether the payment
- * fits the agent's policy. A refusal therefore surfaces as a typed error with
- * the exact rule that was hit, which is what lets an agent ask its owner for
+ * Before signing anything it asks the policy contract whether the payment
+ * fits the agent's budget. A refusal therefore surfaces as a typed error with
+ * the exact rule that was hit, which is what lets an agent ask the lead for
  * an approval instead of retrying blindly.
  */
 export class AgentWallet {
   readonly account: StipendAccount;
   readonly agentKey: string;
   private readonly network: NetworkConfig;
-  private readonly http: x402HTTPClient;
+  private readonly agent: Keypair;
+  private ruleId: number | undefined;
 
   constructor(options: AgentWalletOptions) {
     this.network = options.network ?? TESTNET;
-    this.account = new StipendAccount(options.accountId, this.network);
+    this.agent = options.agent;
+    this.account = new StipendAccount(options.accountId, options.contracts, this.network);
     this.agentKey = agentKeyOf(options.agent);
-    const scheme = new ExactStellarScheme(createStipendSigner(options.accountId, options.agent), {
-      url: this.network.rpcUrl,
-      horizonUrl: this.network.horizonUrl,
-    });
-    this.http = new x402HTTPClient(new x402Client().register(this.network.caip2, scheme));
   }
 
-  /** The agent's policy and usage as recorded on chain. */
+  /** The agent's budget and usage as recorded on chain. */
   async state(): Promise<AgentState> {
-    const state = await this.account.agent(this.agentKey);
-    if (!state) throw new Error("this agent key is not registered with the stipend account");
+    if (this.ruleId !== undefined) {
+      const known = await this.account.agent(this.ruleId);
+      if (known) return known;
+      this.ruleId = undefined;
+    }
+    // The newest rule wins should the lead have registered the same key twice.
+    const state = (await this.account.agents()).findLast((agent) => agent.key === this.agentKey);
+    if (!state) throw new Error("this agent key has no budget on the team account");
+    this.ruleId = state.ruleId;
     return state;
   }
 
-  /** Stablecoin balance of the stipend account, in token units. */
+  /** An x402 client that signs as this agent under its context rule. */
+  private httpClient(ruleId: number): x402HTTPClient {
+    const signer = createStipendSigner({
+      accountId: this.account.contractId,
+      ruleId,
+      agent: this.agent,
+      ed25519VerifierId: this.account.contracts.ed25519VerifierId,
+    });
+    const scheme = new ExactStellarScheme(signer, {
+      url: this.network.rpcUrl,
+      horizonUrl: this.network.horizonUrl,
+    });
+    return new x402HTTPClient(new x402Client().register(this.network.caip2, scheme));
+  }
+
+  /** The ledger the network is on, for reading expiries. */
+  async latestLedger(): Promise<number> {
+    return (await rpcServer(this.network).getLatestLedger()).sequence;
+  }
+
+  /** Stablecoin balance of the team account, in token units. */
   async accountBalance(): Promise<bigint> {
-    const { policy } = await this.state();
-    return tokenBalance(policy.token, this.account.contractId, this.network);
+    const { token } = await this.state();
+    return tokenBalance(token, this.account.contractId, this.network);
   }
 
   /**
@@ -117,14 +150,15 @@ export class AgentWallet {
 
     const quote = await this.quote(invoice);
     if (!quote.allowed) throw new PaymentDeniedError(invoice, quote.denial);
+    const http = this.httpClient((await this.state()).ruleId);
 
     let headers: Record<string, string>;
     try {
-      const payload = await this.http.createPaymentPayload({
+      const payload = await http.createPaymentPayload({
         ...paymentRequired,
         accepts: [requirements],
       });
-      headers = this.http.encodePaymentSignatureHeader(payload);
+      headers = http.encodePaymentSignatureHeader(payload);
     } catch (error) {
       // The policy can change between the quote and the signature, for
       // example when the owner freezes the agent. Ask again to learn why.
@@ -146,7 +180,7 @@ export class AgentWallet {
     }
     if (!paid.ok) return { response: paid };
 
-    const settlement = this.http.getPaymentSettleResponse((name) => paid.headers.get(name));
+    const settlement = http.getPaymentSettleResponse((name) => paid.headers.get(name));
     if (!settlement.success || !settlement.transaction) {
       throw new PaymentFailedError(
         `the payment was not settled: ${settlement.errorReason ?? "unknown reason"}`,
@@ -154,7 +188,7 @@ export class AgentWallet {
     }
     return {
       response: paid,
-      receipt: { ...invoice, txHash: settlement.transaction, route: quote.route },
+      receipt: { ...invoice, txHash: settlement.transaction, route: quote.route, usd: quote.usd },
     };
   }
 
@@ -169,9 +203,14 @@ export class AgentWallet {
     return toInvoice(url, paymentRequired, this.selectRequirements(paymentRequired));
   }
 
-  /** Asks the account contract whether an invoice would be paid, without paying. */
-  quote(invoice: Pick<Invoice, "token" | "payee" | "amount">) {
-    return this.account.quote(this.agentKey, invoice.token, invoice.payee, invoice.amount);
+  /** Asks the policy contract whether an invoice would be paid, without paying. */
+  async quote(invoice: Pick<Invoice, "token" | "payee" | "amount">): Promise<Quote> {
+    const state = await this.state();
+    if (invoice.token !== state.token) {
+      // The agent's rule is scoped to one token; the account refuses any other.
+      return { allowed: false, denial: new PolicyDeniedError(4) };
+    }
+    return this.account.quote(state.ruleId, invoice.payee, invoice.amount);
   }
 
   private async readPaymentRequired(response: Response): Promise<PaymentRequired> {
@@ -180,7 +219,10 @@ export class AgentWallet {
       .json()
       .catch(() => undefined);
     try {
-      return this.http.getPaymentRequiredResponse((name) => response.headers.get(name), body);
+      return new x402HTTPClient(new x402Client()).getPaymentRequiredResponse(
+        (name) => response.headers.get(name),
+        body,
+      );
     } catch {
       throw new PaymentFailedError("the server answered 402 without a readable x402 invoice");
     }

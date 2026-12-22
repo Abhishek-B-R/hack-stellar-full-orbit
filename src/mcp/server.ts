@@ -40,10 +40,10 @@ const toolArguments = z
  * An MCP server that gives an agent a budgeted way to buy things.
  *
  * It exposes the paid API's catalog as data and five verbs around it: look at
- * what is for sale, look at the budget, buy, ask the owner when the policy
+ * what is for sale, look at the budget, buy, ask the lead when the budget
  * says no, and check on that request. The agent's key never leaves this
- * process and every limit is enforced by the stipend account on chain, so a
- * confused or hijacked agent can at worst spend what its policy allows.
+ * process and every limit is enforced by the team account on chain, so a
+ * confused or hijacked agent can at worst spend what its budget allows.
  */
 export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
   const { wallet, approvals, network } = options;
@@ -102,7 +102,7 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
     "get_budget",
     {
       description:
-        "Show your spending policy and how much of it is used: per-call limit, period budget, lifetime budget, allowed payees, expiry and any one-time approvals. Free.",
+        "Show your budget and how much of it is used: monthly budget and per-call limit in US dollars, allowed vendors, expiry and any one-time approvals. Free.",
       inputSchema: {},
     },
     guarded(async () => {
@@ -112,28 +112,34 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
         catalog(),
       ]);
       const asset = tools.tools[0]?.price.asset ?? "tokens";
-      const { policy, usage } = state;
+      const { params, usage } = state;
+      const ledger = await wallet.latestLedger();
+      const periodOver = ledger - usage.periodStart >= params.periodLedgers;
+      const spent = periodOver ? 0n : usage.periodSpentUsd;
       return reply({
         agent: state.label,
         frozen: state.frozen,
-        asset,
-        accountBalance: fromUnits(balance),
-        perCallLimit: fromUnits(policy.perCallLimit),
-        periodBudget: {
-          limit: fromUnits(policy.periodLimit),
-          spent: fromUnits(usage.periodSpent),
-          lengthInLedgers: policy.periodLedgers,
+        expired: state.validUntil !== undefined && ledger > state.validUntil,
+        payableIn: asset,
+        teamBalance: `${fromUnits(balance)} ${asset}`,
+        perCallLimitUsd: fromUnits(params.perCallUsd),
+        budget: {
+          limitUsd: fromUnits(params.periodUsd),
+          spentUsd: fromUnits(spent),
+          leftUsd: fromUnits(params.periodUsd > spent ? params.periodUsd - spent : 0n),
+          periodDays: Number((params.periodLedgers / 17_280).toFixed(1)),
         },
-        lifetimeBudget: { limit: fromUnits(policy.totalLimit), spent: fromUnits(usage.totalSpent) },
-        allowedPayees: policy.payees,
-        validUntilLedger: policy.validUntil,
-        spentThroughApprovals: fromUnits(usage.approvedSpent),
+        allowedVendors: params.payees,
+        validUntilLedger: state.validUntil ?? null,
+        spentThroughApprovals: `${fromUnits(usage.approvedSpent)} ${asset}`,
         payments: usage.payments,
-        oneTimeApprovals: state.approvals.map((approval) => ({
-          payee: approval.payee,
-          amount: fromUnits(approval.amount),
-          validUntilLedger: approval.validUntil,
-        })),
+        oneTimeApprovals: state.approvals
+          .filter((approval) => approval.validUntil >= ledger)
+          .map((approval) => ({
+            payee: approval.payee,
+            amount: `${fromUnits(approval.amount)} ${asset}`,
+            validUntilLedger: approval.validUntil,
+          })),
       });
     }),
   );
@@ -142,7 +148,7 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
     "call_paid_tool",
     {
       description:
-        "Call a paid tool and pay for it from your stipend account. If your policy refuses the payment you are told which rule was hit and whether request_approval can help; nothing is spent in that case.",
+        "Call a paid tool and pay for it from the team account. If your budget refuses the payment you are told which rule was hit and whether request_approval can help; nothing is spent in that case.",
       inputSchema: {
         name: z.string().describe("Name of the tool, from list_paid_tools"),
         arguments: toolArguments,
@@ -163,7 +169,8 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
           payment: receipt
             ? {
                 ...describeInvoice(receipt, entry.price.asset),
-                authorizedBy: receipt.route === "Approval" ? "one-time approval" : "policy",
+                authorizedBy: receipt.route === "Approval" ? "one-time approval" : "budget",
+                usdCharged: fromUnits(receipt.usd),
                 transaction: receipt.txHash,
                 explorer: txUrl(receipt.txHash, network),
               }
@@ -177,7 +184,7 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
           message: error.denial.message,
           invoice: describeInvoice(error.invoice, entry.price.asset),
           nextStep: error.denial.approvable
-            ? "Call request_approval with the same name and arguments and a short reason. The owner can approve this single payment."
+            ? "Call request_approval with the same name and arguments and a short reason. The team lead can approve this single payment."
             : "An approval cannot lift this refusal. Tell the user.",
         });
       }
@@ -188,7 +195,7 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
     "request_approval",
     {
       description:
-        "Ask the owner to approve one payment that your policy refused. Returns a request id; poll check_approval, then call call_paid_tool again once it is approved.",
+        "Ask the team lead to approve one payment that your budget refused. Returns a request id; poll check_approval, then call call_paid_tool again once it is approved.",
       inputSchema: {
         name: z.string().describe("Name of the paid tool you want to call"),
         arguments: toolArguments,
@@ -196,7 +203,7 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
           .string()
           .min(1)
           .max(280)
-          .describe("Why this purchase is worth it, for the owner to read"),
+          .describe("Why this purchase is worth it, for the lead to read"),
       },
     },
     guarded(async ({ name, arguments: args, reason }) => {
@@ -216,7 +223,7 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
   server.registerTool(
     "check_approval",
     {
-      description: "Check whether the owner has answered an approval request.",
+      description: "Check whether the team lead has answered an approval request.",
       inputSchema: { requestId: z.string().describe("Id returned by request_approval") },
     },
     guarded(async ({ requestId }) => {
