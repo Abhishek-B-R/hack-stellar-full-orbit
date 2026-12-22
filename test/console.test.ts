@@ -1,4 +1,4 @@
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Keypair } from "@stellar/stellar-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -258,6 +258,22 @@ describe("owner actions", () => {
 });
 
 describe("console pages", () => {
+  it("refuses requests addressed to any host but localhost", async () => {
+    const { port } = server.address() as AddressInfo;
+    const status = await new Promise<number>((resolve, reject) => {
+      request(
+        { host: "127.0.0.1", port, path: "/", headers: { host: `evil.example:${port}` } },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      )
+        .on("error", reject)
+        .end();
+    });
+    expect(status).toBe(403);
+  });
+
   it("serves the page with the owner token and returns 404 for unknown requests", async () => {
     const html = await (await fetch(base + "/")).text();
     expect(html).toContain(`content="${ownerToken}"`);
