@@ -1,14 +1,14 @@
 {
   "network": "testnet",
-  "updatedAt": "2026-12-22T13:56:33.254Z",
+  "updatedAt": "2026-12-22T14:15:08.266Z",
   "code": {
     "stipend_account": {
       "wasmHash": "fd49d4611c13facca71ceb25de627a85e768eee2a0435ed55c3649d7457af085",
       "uploadTx": "98b71962813d48e3c378946188b4416375a15e9b5e42bc000795f294efe72461"
     },
     "stipend_policy": {
-      "wasmHash": "dcd81f827e474e96e42ce5a2b3975926e41b80c3ca04752e771b64621adfa4d1",
-      "uploadTx": "a3027e5bf22ef3cea075675f9d6e2bad6414c3b32a18f471cf8ce9c7955c991d"
+      "wasmHash": "52983708c49145aee47764470dbe922a2cf717b53a243dff24cea0c391e49f8c",
+      "uploadTx": "4dbca97c0bb8eb37d0bfebe8cef20e9a9c2497d95cf2f60d44a7c84d2d6438b8"
     },
     "ed25519_verifier": {
       "wasmHash": "5343bfbc55405e547573fe5de6d98b662633983f4f73061e598733dfc53530aa",
@@ -21,8 +21,8 @@
   },
   "shared": {
     "stipend_policy": {
-      "contractId": "CBBOH7TPZKPDHM5Y26CW4V3E63FFR2SQWY3VOQBPNK3XY24MFJ7QIUXG",
-      "deployTx": "dc1ed7632ef4cd4a11ad43f6ce3fc7ed1c0b964d366540f5b41aa6ab23ffaa99"
+      "contractId": "CDHOADULUG7FGBTQ45I6HDNDAVGKBKNUCS4MTF5N2FPRRLCMKHSVJ33M",
+      "deployTx": "8d1f6ebf3827edcddac926e55ead67f8c5b5715c34c5da08e7ed364d6e88a929"
     },
     "ed25519_verifier": {
       "contractId": "CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD",
