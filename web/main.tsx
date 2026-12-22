@@ -1,27 +1,22 @@
-import { render } from "preact";
+import { Fragment, render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { AgentView, Overview, PaymentView, RequestView } from "../src/console/app.js";
+import type {
+  AgentView,
+  LeadAction,
+  Overview,
+  PaymentView,
+  RequestView,
+  VendorView,
+} from "../src/console/app.js";
+import { api } from "./api.js";
+import { enrollPasskey, knownPasskey, performAction } from "./passkey.js";
 import styles from "./styles.css";
 
 const REFRESH_MS = 3_000;
-const ownerToken =
-  document.querySelector<HTMLMetaElement>('meta[name="console-token"]')?.content ?? "";
-
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "content-type": "application/json", "x-console-token": ownerToken },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) {
-    const detail = (await response.json().catch(() => undefined)) as
-      { message?: string } | undefined;
-    throw new Error(detail?.message ?? `request failed with status ${response.status}`);
-  }
-  return (await response.json()) as T;
-}
 
 const short = (value: string) => `${value.slice(0, 6)}...${value.slice(-6)}`;
+
+const vendorName = (vendor: VendorView) => vendor.name ?? short(vendor.address);
 
 function duration(seconds: number): string {
   if (seconds <= 0) return "now";
@@ -31,7 +26,7 @@ function duration(seconds: number): string {
   return `${Math.round(seconds / 86_400)} d`;
 }
 
-function Meter(props: { label: string; spent: string; limit: string; unit: string }) {
+function Meter(props: { label: string; spent: string; limit: string }) {
   const ratio =
     Number(props.limit) > 0 ? Math.min(1, Number(props.spent) / Number(props.limit)) : 0;
   const level = ratio >= 1 ? "full" : ratio >= 0.8 ? "high" : "";
@@ -40,12 +35,13 @@ function Meter(props: { label: string; spent: string; limit: string; unit: strin
       <div class="label">
         <span>{props.label}</span>
         <span>
-          <b>{props.spent}</b> of {props.limit} {props.unit}
+          <b>${props.spent}</b> of ${props.limit}
         </span>
       </div>
       <div
         class="track"
         role="progressbar"
+        aria-label={props.label}
         aria-valuenow={Math.round(ratio * 100)}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -57,9 +53,8 @@ function Meter(props: { label: string; spent: string; limit: string; unit: strin
 }
 
 function Agent(props: { agent: AgentView; unit: string; act: Act }) {
-  const { agent, unit } = props;
+  const { agent, unit, act } = props;
   const status = agent.frozen ? "frozen" : agent.expired ? "expired" : "active";
-  const period = agent.periodHours === 24 ? "today" : `this ${agent.periodHours} h period`;
   return (
     <div class="card agent">
       <div class="row">
@@ -70,21 +65,17 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
         key {short(agent.key)}
       </div>
       <Meter
-        label={`Spent ${period}`}
-        spent={agent.periodSpent}
-        limit={agent.periodLimit}
-        unit={unit}
+        label={agent.periodDays === 30 ? "Spent this month" : `Spent in ${agent.periodDays} days`}
+        spent={agent.periodSpentUsd}
+        limit={agent.periodUsd}
       />
-      <Meter label="Spent in total" spent={agent.totalSpent} limit={agent.totalLimit} unit={unit} />
       <dl class="facts">
         <dt>Per call</dt>
-        <dd>
-          up to {agent.perCallLimit} {unit}
-        </dd>
+        <dd>up to ${agent.perCallUsd}</dd>
         <dt>May pay</dt>
         <dd>
           {agent.payees.length
-            ? agent.payees.map((payee) => payee.name ?? short(payee.address)).join(", ")
+            ? agent.payees.map(vendorName).join(", ")
             : "nobody without approval"}
         </dd>
         <dt>Payments</dt>
@@ -98,29 +89,127 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
           </>
         )}
         <dt>Key expires</dt>
-        <dd>{agent.expired ? "expired" : `in ${duration(agent.expiresInSeconds)}`}</dd>
+        <dd>
+          {agent.expired
+            ? "expired"
+            : agent.expiresInSeconds === undefined
+              ? "never"
+              : `in ${duration(agent.expiresInSeconds)}`}
+        </dd>
         {agent.approvals.map((approval) => (
-          <>
+          <Fragment key={`${approval.payee.address}:${approval.amount}`}>
             <dt>One-time approval</dt>
             <dd>
-              {approval.amount} {unit} to {approval.payeeName ?? short(approval.payee)},{" "}
+              {approval.amount} {unit} to {vendorName(approval.payee)},{" "}
               {duration(approval.expiresInSeconds)} left
             </dd>
-          </>
+          </Fragment>
         ))}
       </dl>
       <div class="actions">
+        {!agent.expired && (
+          <button
+            class={agent.frozen ? "" : "danger"}
+            disabled={!act.ready}
+            onClick={() =>
+              act.sign({ type: "freeze", ruleId: agent.ruleId, frozen: !agent.frozen })
+            }
+          >
+            {agent.frozen ? "Unfreeze" : "Freeze"}
+          </button>
+        )}
         <button
-          class={agent.frozen ? "" : "danger"}
-          disabled={props.act.busy}
-          onClick={() =>
-            props.act.run(`/api/agents/${agent.key}/freeze`, { frozen: !agent.frozen })
-          }
+          disabled={!act.ready}
+          onClick={() => {
+            if (confirm(`Remove ${agent.label}? Its key stops working for good.`)) {
+              act.sign({ type: "remove-agent", ruleId: agent.ruleId });
+            }
+          }}
         >
-          {agent.frozen ? "Unfreeze" : "Freeze"}
+          Remove
         </button>
       </div>
     </div>
+  );
+}
+
+/** Text of a form field; fields are named after what they hold. */
+const field = (data: FormData, name: string) => String(data.get(name) ?? "").trim();
+
+function AddAgent(props: { vendors: VendorView[]; act: Act }) {
+  const { vendors, act } = props;
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    const others = field(data, "others")
+      .split(/[\s,]+/)
+      .filter(Boolean);
+    act.sign(
+      {
+        type: "add-agent",
+        label: field(data, "label"),
+        publicKey: field(data, "publicKey"),
+        monthlyUsd: field(data, "monthlyUsd"),
+        perCallUsd: field(data, "perCallUsd"),
+        validDays: Number(field(data, "validDays")),
+        payees: [...data.getAll("vendor").map(String), ...others],
+      },
+      () => form.reset(),
+    );
+  };
+  return (
+    <details class="card add">
+      <summary>Give a new agent a budget</summary>
+      <form onSubmit={submit}>
+        <label>
+          Name
+          <input name="label" required maxLength={20} placeholder="support-agent" />
+        </label>
+        <label class="wide">
+          Agent public key
+          <input
+            name="publicKey"
+            class="mono"
+            required
+            pattern="G[A-Z2-7]{55}"
+            title="A Stellar public key: G followed by 55 characters"
+            placeholder="G..."
+          />
+        </label>
+        <label>
+          Monthly budget, USD
+          <input name="monthlyUsd" required inputMode="decimal" placeholder="25" />
+        </label>
+        <label>
+          Per call, USD
+          <input name="perCallUsd" required inputMode="decimal" placeholder="0.50" />
+        </label>
+        <label>
+          Key works for, days
+          <input name="validDays" required type="number" min={1} max={90} value={30} />
+        </label>
+        <fieldset class="wide">
+          <legend>Vendors this agent may pay</legend>
+          {vendors.map((vendor) => (
+            <label class="check" key={vendor.address}>
+              <input type="checkbox" name="vendor" value={vendor.address} /> {vendorName(vendor)}
+            </label>
+          ))}
+          <input
+            name="others"
+            class="mono"
+            aria-label="Other vendor addresses"
+            placeholder="Other addresses, separated by spaces"
+          />
+        </fieldset>
+        <div class="actions wide">
+          <button class="primary" disabled={!act.ready}>
+            Create budget
+          </button>
+        </div>
+      </form>
+    </details>
   );
 }
 
@@ -134,13 +223,13 @@ function Request(props: { request: RequestView; unit: string; explorerUrl: strin
           <b>
             {request.amount} {unit}
           </b>{" "}
-          to <b>{request.payeeName ?? short(request.payee)}</b>
+          to <b>{vendorName(request.payee)}</b>
         </div>
         <span class={`pill ${request.status}`}>{request.status}</span>
       </div>
       <p>{request.reason}</p>
       <p class="meta">
-        Refused by policy rule {request.deniedBy} · <span class="mono">{request.resource}</span>
+        Refused by budget rule {request.deniedBy} · <span class="mono">{request.resource}</span>
       </p>
       {request.approvalTx && (
         <p class="meta">
@@ -159,15 +248,12 @@ function Request(props: { request: RequestView; unit: string; explorerUrl: strin
         <div class="actions">
           <button
             class="primary"
-            disabled={props.act.busy}
-            onClick={() => props.act.run(`/api/requests/${request.id}/approve`, {})}
+            disabled={!props.act.ready}
+            onClick={() => props.act.sign({ type: "approve", requestId: request.id })}
           >
             Approve once
           </button>
-          <button
-            disabled={props.act.busy}
-            onClick={() => props.act.run(`/api/requests/${request.id}/deny`, {})}
-          >
+          <button disabled={props.act.busy} onClick={() => props.act.deny(request.id)}>
             Deny
           </button>
         </div>
@@ -184,6 +270,7 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
         <thead>
           <tr>
             <th>Time</th>
+            <th>Agent</th>
             <th>Paid to</th>
             <th>Transaction</th>
             <th class="num">Amount</th>
@@ -193,7 +280,8 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
           {props.payments.map((payment) => (
             <tr key={payment.txHash}>
               <td>{new Date(payment.at).toLocaleTimeString()}</td>
-              <td>{payment.payeeName ?? <span class="mono">{short(payment.payee)}</span>}</td>
+              <td>{payment.paidBy}</td>
+              <td>{vendorName(payment.payee)}</td>
               <td>
                 <a
                   class="mono"
@@ -216,22 +304,31 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
 }
 
 interface Act {
+  /** Something is in flight. */
   readonly busy: boolean;
-  run(path: string, body: unknown): void;
+  /** This browser holds a lead passkey and nothing is in flight. */
+  readonly ready: boolean;
+  /** Has the passkey sign an action, then submits it. */
+  sign(action: LeadAction, onDone?: () => void): void;
+  deny(requestId: string): void;
 }
 
 function App() {
   const [overview, setOverview] = useState<Overview>();
-  const [error, setError] = useState<string>();
+  /** The last refresh failed; clears itself once one succeeds. */
+  const [offline, setOffline] = useState<string>();
+  /** Outcome of the last thing the lead did; stays until the next one. */
+  const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [passkey, setPasskey] = useState<string>();
 
   const refresh = () =>
     api<Overview>("/api/overview").then(
       (next) => {
         setOverview(next);
-        setError(undefined);
+        setOffline(undefined);
       },
-      (reason: Error) => setError(reason.message),
+      (reason: Error) => setOffline(reason.message),
     );
 
   useEffect(() => {
@@ -240,21 +337,45 @@ function App() {
     return () => clearInterval(timer);
   }, []);
 
+  const accountId = overview?.account.contractId;
+  useEffect(() => {
+    if (!accountId) return;
+    knownPasskey(accountId).then(setPasskey, (reason: Error) => setNotice(reason.message));
+  }, [accountId]);
+
+  const run = (task: () => Promise<string | undefined>) => {
+    setBusy(true);
+    setNotice(undefined);
+    task()
+      .then(setNotice, (reason: Error) => setNotice(reason.message))
+      .then(refresh)
+      .finally(() => setBusy(false));
+  };
+
   const act: Act = {
     busy,
-    run(path, body) {
-      setBusy(true);
-      api(path, body)
-        .then(refresh, (reason: Error) => setError(reason.message))
-        .finally(() => setBusy(false));
+    ready: !busy && passkey !== undefined,
+    sign(action, onDone) {
+      if (!passkey) return;
+      run(async () => {
+        const { warning } = await performAction(passkey, action);
+        onDone?.();
+        return warning;
+      });
+    },
+    deny(requestId) {
+      run(async () => {
+        await api(`/api/requests/${requestId}/deny`, { method: "POST" });
+        return undefined;
+      });
     },
   };
 
   if (!overview)
     return (
       <div class="shell">
-        {error ? (
-          <div class="banner">{error}</div>
+        {offline ? (
+          <div class="banner">{offline}</div>
         ) : (
           <div class="empty">Loading account from Stellar...</div>
         )}
@@ -279,7 +400,7 @@ function App() {
             </small>
           </h1>
           <div class="meta">
-            Account{" "}
+            Team account{" "}
             <a
               class="mono"
               href={`${overview.explorerUrl}/contract/${account.contractId}`}
@@ -293,19 +414,57 @@ function App() {
         <div class="balance">
           <span class="amount">{account.balance}</span>
           <span class="unit">{unit}</span>
-          <div class="meta">
-            {account.isCircleUsdc ? "Circle testnet USDC" : "stand-in test dollar"} held by the
-            account
-          </div>
+          <div class="meta">Circle testnet USDC held by the team account</div>
         </div>
       </header>
 
-      {error && <div class="banner">{error}</div>}
+      {offline && (
+        <div class="banner" role="alert">
+          {offline}
+        </div>
+      )}
+      {notice && (
+        <div class="banner" role="alert">
+          {notice}
+        </div>
+      )}
+
+      <div class="card lead">
+        {passkey ? (
+          <span>
+            <b>You are a lead.</b> Your passkey signs every change below; the account contract
+            checks it.
+          </span>
+        ) : overview.canEnroll ? (
+          <>
+            <span>
+              <b>Watching only.</b> Set up a passkey on this device to approve payments and manage
+              budgets.
+            </span>
+            <button
+              class="primary"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  setPasskey(await enrollPasskey(account.contractId));
+                  return undefined;
+                })
+              }
+            >
+              Set up passkey
+            </button>
+          </>
+        ) : (
+          <span>
+            <b>Watching only.</b> This browser holds no lead passkey for the account.
+          </span>
+        )}
+      </div>
 
       <h2>Approval requests</h2>
       {open.length === 0 && decided.length === 0 && (
         <div class="empty">
-          Nothing to approve. Agents ask here when a payment falls outside their policy.
+          Nothing to approve. Agents ask here when a payment falls outside their budget.
         </div>
       )}
       <div class="stack">
@@ -323,10 +482,12 @@ function App() {
       <h2>Agents</h2>
       <div class="grid">
         {overview.agents.map((agent) => (
-          <Agent key={agent.key} agent={agent} unit={unit} act={act} />
+          <Agent key={agent.ruleId} agent={agent} unit={unit} act={act} />
         ))}
       </div>
-      {overview.agents.length === 0 && <div class="empty">No agents registered.</div>}
+      {overview.agents.length === 0 && <div class="empty">No agents yet.</div>}
+
+      <AddAgent vendors={overview.vendors} act={act} />
 
       <h2>Payments</h2>
       <Payments payments={overview.payments} unit={unit} explorerUrl={overview.explorerUrl} />
