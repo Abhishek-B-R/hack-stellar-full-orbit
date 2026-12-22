@@ -19,6 +19,8 @@ const APPROVAL_TTL_LEDGERS = 720;
 /** Requests older than this are refused, which bounds replay of a captured request. */
 const REQUEST_MAX_AGE_SECONDS = 300;
 const MAX_OPEN_REQUESTS_PER_AGENT = 8;
+/** Host headers a browser on the same machine sends, with or without a port. */
+const LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/;
 
 /** The part of the account client the console uses. */
 export type ConsoleAccount = Pick<
@@ -193,6 +195,16 @@ export function createConsole(options: ConsoleOptions): Console {
 
   const app = express();
   app.disable("x-powered-by");
+  // The console is only ever reached as localhost. Refusing any other Host
+  // header stops DNS rebinding, where a hostile page points its own domain at
+  // 127.0.0.1 to read the owner token from the served page.
+  app.use((req, _res, next) => {
+    next(
+      LOCAL_HOST.test(req.get("host") ?? "")
+        ? undefined
+        : new HttpError(403, "the console only answers on localhost", "forbidden_host"),
+    );
+  });
   app.use(express.json({ limit: "16kb" }));
 
   app.get("/", (_req, res) => {
