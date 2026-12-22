@@ -104,7 +104,7 @@ export function createTools(network: NetworkConfig): PaidTool[] {
         "Premium multi-asset brief: for each symbol the latest price, the average over the last hour, the high and low and the percentage move, computed from Reflector oracle history.",
       vendor: "orbit-data",
       path: "/v1/research/market-brief",
-      price: "0.75",
+      price: "0.30",
       input: z.object({
         symbols: z
           .string()

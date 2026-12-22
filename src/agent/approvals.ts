@@ -3,7 +3,7 @@ import type { RequestView } from "../console/app.js";
 import { signApprovalRequest } from "../stipend/approval-request.js";
 import type { Invoice } from "./wallet.js";
 
-/** The owner console could not take or answer an approval request. */
+/** The team console could not take or answer an approval request. */
 export class ApprovalRequestError extends Error {
   constructor(message: string) {
     super(message);
@@ -11,7 +11,7 @@ export class ApprovalRequestError extends Error {
   }
 }
 
-/** Client for the approval endpoints of the owner console, used by agents. */
+/** Client for the approval endpoints of the team console, used by agents. */
 export class ApprovalClient {
   constructor(
     private readonly consoleUrl: string,
@@ -19,7 +19,7 @@ export class ApprovalClient {
     private readonly agent: Keypair,
   ) {}
 
-  /** Asks the owner to approve one payment that the policy refused. */
+  /** Asks the lead to approve one payment that the budget refused. */
   async request(invoice: Invoice, reason: string): Promise<RequestView> {
     const signed = signApprovalRequest(this.agent, {
       accountId: this.accountId,
@@ -46,13 +46,13 @@ export class ApprovalClient {
     try {
       response = await fetch(new URL(path, this.consoleUrl), init);
     } catch {
-      throw new ApprovalRequestError(`the owner console at ${this.consoleUrl} is not reachable`);
+      throw new ApprovalRequestError(`the team console at ${this.consoleUrl} is not reachable`);
     }
     const body = (await response.json().catch(() => undefined)) as
       (RequestView & { message?: string }) | undefined;
     if (!response.ok || !body) {
       throw new ApprovalRequestError(
-        body?.message ?? `the owner console answered ${response.status}`,
+        body?.message ?? `the team console answered ${response.status}`,
       );
     }
     return body;
