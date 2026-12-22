@@ -214,6 +214,8 @@ export class AgentWallet {
     if (first.status !== 402) return { response: first };
 
     const paymentRequired = this.readPaymentRequired(first);
+    // The invoice is in the headers; do not leave the body hanging.
+    await first.body?.cancel();
     const state = await this.state();
     const requirements = this.selectRequirements(paymentRequired, state.token);
     const invoice = toInvoice(url, paymentRequired, requirements);
