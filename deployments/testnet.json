@@ -1,6 +1,36 @@
 {
   "network": "testnet",
-  "wasmHash": "9925080bce647fd41553aa5b04fb49ddefb3af9e66e6c0f5ec9307409f8d63bf",
-  "uploadTx": "664f724f282332eda21e123e3d888bc966226d579e9ea1b8ca9760072aaa1694",
-  "uploadedAt": "2026-12-22T13:02:23.045Z"
+  "updatedAt": "2026-12-22T13:45:58.215Z",
+  "code": {
+    "stipend_account": {
+      "wasmHash": "fd49d4611c13facca71ceb25de627a85e768eee2a0435ed55c3649d7457af085",
+      "uploadTx": "98b71962813d48e3c378946188b4416375a15e9b5e42bc000795f294efe72461"
+    },
+    "stipend_policy": {
+      "wasmHash": "1dd454aa9cca3ce8bc6edb4d0ed50c3946673b552181e3af38d187c9aadc2444",
+      "uploadTx": "a5e72bf571b1691d34baa74472b963824204a26d6444db4a66198a05e0de28c6"
+    },
+    "ed25519_verifier": {
+      "wasmHash": "5343bfbc55405e547573fe5de6d98b662633983f4f73061e598733dfc53530aa",
+      "uploadTx": "044dcad3189df59e4d23803c1058c1244af0d8b49907553554b8101f9ebba847"
+    },
+    "webauthn_verifier": {
+      "wasmHash": "0f8d9ef94bc46911c3b451cb9abac0d9a7e4d4fcf1c44cbfbbc9bb6c8ad312fe",
+      "uploadTx": "f1333732ae9bcc3447bcb1e82a21b13d47a44e57a710123b87032f2355f0cd00"
+    }
+  },
+  "shared": {
+    "stipend_policy": {
+      "contractId": "CCS4EPXCXKFBV5KFFTMFPVFUVXHLSZOFUEFNZR55PQFQ7LTZ5RJSGDD7",
+      "deployTx": "456189dc9dedeef6a459893af121db9d4c6017659696217007bbdbb2a5486c06"
+    },
+    "ed25519_verifier": {
+      "contractId": "CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD",
+      "deployTx": "81d2787062484607a14df06dd4e623d170c0b4bbce060c3f23d2734f3a075fd6"
+    },
+    "webauthn_verifier": {
+      "contractId": "CDOTEOOGEVGPDJ464GQCTAMVULIESOLUWA73O5K3ONSXTPGFWCO6SZLS",
+      "deployTx": "df4bde7956d5792e5ce6219ddc15c66cba199ba8eaf5d46cfd613d2f082c08e3"
+    }
+  }
 }
