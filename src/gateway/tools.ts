@@ -20,6 +20,8 @@ export interface PaidTool<Input = unknown> {
   /** Price in the stablecoin, as a decimal string. */
   readonly price: string;
   readonly input: z.ZodType<Input>;
+  /** Rejects input that would fail after payment, so nobody pays for a 404. Free to call. */
+  check?(input: Input): Promise<void>;
   run(input: Input): Promise<unknown>;
 }
 
@@ -51,11 +53,36 @@ async function orNotFound<T>(lookup: Promise<T>): Promise<T> {
   }
 }
 
+/** How long the oracle's list of known symbols is reused. */
+const SYMBOLS_TTL_MS = 10 * 60_000;
+
 const round = (value: number, digits: number) => Number(value.toFixed(digits));
 
 /** Builds the catalog of paid tools served by the gateway. */
 export function createTools(network: NetworkConfig): PaidTool[] {
   const reflector = new ReflectorClient(network);
+  const known = new Map<string, { at: number; symbols: Promise<string[]> }>();
+
+  /** Fails with the 404 a paid call would end in, before any money is asked for. */
+  async function requireSymbols(feed: "crypto" | "fiat", wanted: string[]): Promise<void> {
+    let entry = known.get(feed);
+    if (!entry || Date.now() - entry.at > SYMBOLS_TTL_MS) {
+      entry = { at: Date.now(), symbols: reflector.symbols(feed) };
+      known.set(feed, entry);
+    }
+    let symbols: string[];
+    try {
+      symbols = await entry.symbols;
+    } catch {
+      // Cannot tell: let the paid call find out rather than refuse a valid one.
+      known.delete(feed);
+      return;
+    }
+    const missing = wanted.find((name) => !symbols.includes(name));
+    if (missing) {
+      throw new HttpError(404, new UnknownSymbolError(missing, feed).message, "unknown_symbol");
+    }
+  }
 
   return [
     tool({
@@ -66,6 +93,7 @@ export function createTools(network: NetworkConfig): PaidTool[] {
       path: "/v1/oracle/price",
       price: "0.002",
       input: z.object({ symbol }),
+      check: ({ symbol }) => requireSymbols("crypto", [symbol]),
       run: ({ symbol }) => orNotFound(reflector.lastPrice("crypto", symbol)),
     }),
     tool({
@@ -76,6 +104,7 @@ export function createTools(network: NetworkConfig): PaidTool[] {
       path: "/v1/oracle/fx",
       price: "0.002",
       input: z.object({ currency: symbol }),
+      check: ({ currency }) => requireSymbols("fiat", [currency]),
       run: ({ currency }) => orNotFound(reflector.lastPrice("fiat", currency)),
     }),
     tool({
@@ -111,6 +140,7 @@ export function createTools(network: NetworkConfig): PaidTool[] {
           .transform((value) => value.split(","))
           .pipe(z.array(symbol).min(1).max(5)),
       }),
+      check: ({ symbols }) => requireSymbols("crypto", symbols),
       run: async ({ symbols }) => {
         // Reflector records a price every five minutes; twelve records span an hour.
         const histories = await Promise.all(

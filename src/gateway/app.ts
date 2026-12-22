@@ -113,7 +113,8 @@ export function createGatewayApp(options: GatewayOptions): Express {
         return;
       }
       res.locals.toolInput = parsed.data;
-      next();
+      // A request the paid call would answer with an error is refused here, unpaid.
+      (tool.check?.(parsed.data) ?? Promise.resolve()).then(() => next(), next);
     });
   }
 
