@@ -281,3 +281,63 @@ th.num {
   margin-bottom: 16px;
   font-size: 14px;
 }
+.lead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.add {
+  margin-top: 14px;
+}
+.add summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.add form {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  margin-top: 16px;
+}
+.add label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.add .wide {
+  grid-column: 1 / -1;
+}
+.add fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.add legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.add label.check {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+}
+.add input:not([type="checkbox"]) {
+  font: inherit;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+}
+.add input.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
