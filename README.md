@@ -11,7 +11,7 @@ checked by a contract before any money moves and is on the public ledger afterwa
 purchase does not fit the budget, the agent asks and the lead approves that single payment with
 a **passkey**.
 
-![The team console: an agent asks the lead to approve one payment its budget refused](docs/console-approval.jpg)
+![The team console during a live run: an agent has asked the lead to approve one payment its budget refused, and the request is waiting](docs/console-approval.jpg)
 
 Built for Stellar Hacks: Full Orbit, entirely inside the submission window (the first commit is
 from 2026-12-22). Runs on Stellar testnet. One command reruns everything in the table below.
