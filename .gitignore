@@ -8,3 +8,4 @@ dist/
 *.log
 .DS_Store
 scripts/_*.ts
+test_snapshots/
