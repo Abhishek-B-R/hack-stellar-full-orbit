@@ -1,86 +1,58 @@
 # Stipend
 
-Spending-controlled wallets for AI agents that pay for APIs over x402 on Stellar.
+Team expense control for AI agents, on Stellar.
 
 ## The problem
 
-Agents are starting to buy things: API calls, data, compute. x402 makes the payment itself easy,
-but it leaves the owner of the agent with a bad choice:
+Agents are starting to buy things: API calls, data, compute. x402 makes the payment easy. What is
+missing is everything a company puts around a payment: a budget someone agreed to, a list of
+vendors, a person to ask, and records that hold up later.
 
-1. Give the agent a funded private key. One prompt injection or one runaway loop and the whole
-   balance is gone. Nothing limits what the key can do.
-2. Keep a human in the loop for every payment. Then it is not an agent anymore.
-
-Every team that lets an agent spend money ends up writing the same fragile off-chain checks
-(budgets in a database, allowlists in config) around a key that can still do anything.
+Without that, a team lead has two choices. Hand each agent a funded key and hope, or approve
+every purchase by hand and lose the point of having agents.
 
 ## The idea
 
-Stipend moves those checks into the wallet itself.
+Treat agents like staff with an expense card.
 
-The owner deploys a small Soroban smart account and funds it with a stablecoin. For each agent
-the owner registers a session key with a policy:
-
-- which token it may spend
-- which payees it may pay (allowlist)
-- a cap per call
-- a budget per period (for example per day)
-- a lifetime budget
-- an expiry
-- a freeze switch
-
-The agent pays x402 invoices straight from that account with the standard x402 `exact` scheme.
-The account's `__check_auth` runs inside the payment transaction and rejects anything outside
-the policy. The agent never holds funds and never holds a key that can do more than the policy
-says. The owner can freeze or revoke the key in one transaction.
-
-When a payment falls outside the policy (a new payee, or a price above the cap) the agent does
-not fail silently and does not get a blank cheque. It files an approval request. The owner
-approves that one payment on chain as a one-time approval, and the agent retries.
+- The team's USDC sits in one smart account. The lead controls it with a passkey.
+- Each agent gets its own key with a monthly budget in US dollars, a per-call cap, a vendor
+  allowlist and an expiry.
+- Agents pay standard x402 invoices. A contract checks each payment before money moves.
+- A purchase outside the budget becomes a request. The lead approves that one payment with a
+  passkey, or does not.
+- Every payment, approval and rejected attempt can be looked up on the ledger.
 
 ## Who it is for
 
-- Developers and small teams running agents that call paid APIs and paid MCP tools.
-- Platform teams that hand out budgets to many agents and need a hard limit plus an audit trail.
-- API sellers on x402 who want buyers that can prove they are budgeted, not just funded.
+- Leads of small teams running several agents that call paid APIs and MCP tools.
+- Finance and platform people who need hard limits and an audit trail per agent.
+- API sellers on x402, who get paying customers without changing anything.
 
-## Why this is different
+## Why it is different
 
-Policy wallets for agents are an obvious idea and several projects have built one. Stipend
-focuses on three things that decide whether such a wallet is usable in practice:
+Pay-per-call MCP gateways and spend limits for a single agent exist, also from earlier Stellar
+hackathons. Stipend starts one level up, at the team:
 
-1. It speaks unmodified x402. The payer is a contract address, the payload is a normal `exact`
-   payload, and the official `@x402/stellar` client, server and facilitator packages are used as
-   they ship. No fork of the protocol and no special merchant integration.
-2. The payment path is state-neutral. A policy check that grows storage or extends TTLs pays
-   Soroban rent on every call. On testnet in December 2026 that rent is priced very high, so a
-   careless design costs more in fees than the API call is worth. The Stipend account keeps all
-   per-agent state in one fixed-size entry, emits no events during payment and never extends a
-   TTL while paying. Measured cost and transaction hashes are in the README.
-3. Denials are a workflow, not a dead end. One-time on-chain approvals let an owner say yes to a
-   single out-of-policy payment without loosening the policy.
+1. **Budgets in dollars.** People plan in USD. The policy prices each payment through the
+   Reflector oracle inside the payment itself, and refuses when it has no fresh price.
+2. **Exceptions are part of the design.** A refusal turns into a request with a reason. One
+   passkey touch allows exactly that vendor and amount, once.
+3. **Built on a shared standard.** The account is OpenZeppelin's smart account and the budget is
+   a policy for it, so any team already using those accounts could attach it.
+4. **It works with unmodified x402.** Same `exact` scheme, same official packages. Making that
+   true took care with events, storage and rent; the README has the numbers.
 
 ## Scope for the hackathon
 
-In scope, and verified end to end on Stellar testnet:
+Built and run end to end on Stellar testnet:
 
-- `stipend-account`: Soroban contract (Rust) with unit tests. Owner functions, per-agent
-  policies, one-time approvals, `__check_auth` enforcement, a read-only `quote` for preflight.
-- TypeScript client: deploy and manage accounts, read usage, and an x402 signer that plugs the
-  smart account into the official x402 client.
-- Paid API gateway: an x402-protected HTTP API with real, useful endpoints priced in USDC.
-- Facilitator: verification and settlement with sponsored fees, hosted or self-hosted.
-- MCP server: lets any MCP-compatible agent discover paid tools, check its budget, pay and
-  request approvals.
-- Owner console: a small web UI to see budgets and payments, freeze agents and approve requests.
-- One command (`npm run demo`) that provisions fresh testnet accounts, runs a scripted agent
-  through allowed and denied payments, and leaves the console running.
+- Budget policy contract, team account and signature verifiers in Rust, with tests.
+- TypeScript client with session key and passkey signing.
+- MCP server, paid API and x402 facilitator settling Circle testnet USDC.
+- Team console where the lead signs with a browser passkey.
+- `npm run demo`: one command that reproduces policy created, paid call, over-budget rejection,
+  blocked vendor and expired policy as new testnet transactions.
 
-Out of scope:
-
-- Mainnet. Everything runs on testnet with Friendbot-funded throwaway keys.
-- Passkey owners. The owner is any Stellar address, so a passkey wallet can own an account, but
-  the demo uses a plain keypair.
-- Payment channels and streaming. Each call settles on chain.
-- A language model. The demo agent is scripted so that the run is deterministic and needs no API
-  keys; the MCP server is what a real agent would connect to.
+Not in scope: mainnet, a hosted service with user accounts, and a language model. The demo agent
+is scripted so that every run shows the same thing and needs no API keys.

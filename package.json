@@ -27,7 +27,7 @@
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
-  "description": "Spending-controlled wallets for AI agents that pay for APIs over x402 on Stellar",
+  "description": "Team expense control for AI agents that pay for APIs over x402 on Stellar",
   "scripts": {
     "demo": "tsx scripts/demo.ts",
     "mcp": "tsx src/mcp/main.ts",
