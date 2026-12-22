@@ -552,9 +552,10 @@ fn read_rule_ids(e: &Env, smart_account: &Address) -> Vec<u32> {
         .unwrap_or_else(|| Vec::new(e))
 }
 
-/// Keeps a budget, the account's rule index and the policy contract itself
-/// live until ledger `until`, at most [`MAX_PREPAID_LEDGERS`] ahead. Rent is
-/// paid here, by the lead, so that payments never have to extend anything.
+/// Keeps a budget and the account's rule index live until ledger `until`, at
+/// most [`MAX_PREPAID_LEDGERS`] ahead. Rent is paid here, by the lead, so that
+/// payments never have to extend anything. The contract's own code is shared by
+/// every team and far more expensive to keep, so no single lead pays for it.
 fn keep_alive(e: &Env, budget_key: &DataKey, rules_key: &DataKey, until: Option<u32>) {
     let max = MAX_PREPAID_LEDGERS.min(e.storage().max_ttl());
     let ledgers = until.map_or(max, |until| {
@@ -569,5 +570,4 @@ fn keep_alive(e: &Env, budget_key: &DataKey, rules_key: &DataKey, until: Option<
     e.storage()
         .persistent()
         .extend_ttl(rules_key, ledgers, ledgers);
-    e.storage().instance().extend_ttl(ledgers, ledgers);
 }
