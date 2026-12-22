@@ -41,8 +41,12 @@ export const DEMO_BUDGET = {
 } as const;
 /** USDC the team account starts with. */
 const FUNDING = "1.5";
-/** Lifetime of the contractor's key: about half a minute, so the run can watch it expire. */
-const CONTRACTOR_LEDGERS = 6;
+/**
+ * Lifetime of the contractor's key: about a minute, so the run can watch it
+ * expire. Shorter leaves too little room on a slow testnet day: the key has to
+ * outlive the transaction that creates it and the simulation that follows.
+ */
+const CONTRACTOR_LEDGERS = 12;
 
 /** Resources of an allowed payment, used to submit one that will be refused. */
 export type PaymentTemplate = Awaited<ReturnType<typeof captureResources>>;
