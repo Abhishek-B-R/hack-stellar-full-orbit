@@ -20,8 +20,14 @@ const APPROVAL_TTL_LEDGERS = 720;
 const REQUEST_MAX_AGE_SECONDS = 300;
 const MAX_OPEN_REQUESTS_PER_AGENT = 8;
 
+/** The part of the account client the console uses. */
+export type ConsoleAccount = Pick<
+  StipendAccount,
+  "contractId" | "agents" | "agent" | "quote" | "setFrozen" | "approve"
+>;
+
 export interface ConsoleOptions {
-  readonly account: StipendAccount;
+  readonly account: ConsoleAccount;
   /**
    * The owner's key. The demo console signs owner transactions on the server;
    * a hosted product would have the owner sign in their own wallet instead.
@@ -37,6 +43,8 @@ export interface ConsoleOptions {
   /** Bundled browser script of the console UI. */
   readonly script: string;
   readonly network?: NetworkConfig;
+  /** Source of the current ledger sequence. Defaults to Stellar RPC; tests supply their own. */
+  readonly latestLedger?: () => Promise<number>;
 }
 
 export interface AgentView {
@@ -127,6 +135,8 @@ export function createConsole(options: ConsoleOptions): Console {
   const { account, owner, token } = options;
   const inbox = new ApprovalInbox(options.inboxFile);
   const feed = new PaymentFeed(account.contractId, token.contractId, options.startLedger, network);
+  const latestLedger =
+    options.latestLedger ?? (async () => (await rpcServer(network).getLatestLedger()).sequence);
   const nameOf = (address: string) => options.payeeNames?.[address];
   const named = <T extends object>(address: string, view: T) => {
     const name = nameOf(address);
@@ -195,8 +205,8 @@ export function createConsole(options: ConsoleOptions): Console {
   app.get(
     "/api/overview",
     route(async (_req, res) => {
-      const [{ sequence: ledger }, agents, balance, payments] = await Promise.all([
-        rpcServer(network).getLatestLedger(),
+      const [ledger, agents, balance, payments] = await Promise.all([
+        latestLedger(),
         account.agents(),
         tokenBalance(token.contractId, account.contractId, network),
         feed.latest(),
@@ -320,7 +330,7 @@ export function createConsole(options: ConsoleOptions): Console {
       // Mark it before the transaction so a double click cannot approve twice.
       inbox.update(request.id, { status: "approving" });
       try {
-        const { sequence } = await rpcServer(network).getLatestLedger();
+        const sequence = await latestLedger();
         const tx = await account.approve(
           owner,
           request.agentKey,

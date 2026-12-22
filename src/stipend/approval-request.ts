@@ -53,11 +53,13 @@ export function approvalRequestDigest(body: ApprovalRequestBody): Buffer {
 export function signApprovalRequest(
   agent: Keypair,
   body: Omit<ApprovalRequestBody, "agentKey" | "timestamp">,
+  /** Unix seconds to stamp the request with. Defaults to now. */
+  timestamp: number = Math.floor(Date.now() / 1000),
 ): SignedApprovalRequest {
   const complete: ApprovalRequestBody = {
     ...body,
     agentKey: agentKeyOf(agent),
-    timestamp: Math.floor(Date.now() / 1000),
+    timestamp,
   };
   return {
     ...complete,
