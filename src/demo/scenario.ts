@@ -273,7 +273,11 @@ export async function runScenario(
     );
 
     heading("6. Expired policy: the contractor's key has run out");
-    step(`waiting for ledger ${contractor.validUntil + 1}`);
+    const ledgersToGo =
+      contractor.validUntil + 1 - (await rpcServer(account.network).getLatestLedger()).sequence;
+    step(
+      `waiting for ledger ${contractor.validUntil + 1} (about ${Math.max(0, ledgersToGo) * 5} seconds)`,
+    );
     while ((await rpcServer(account.network).getLatestLedger()).sequence <= contractor.validUntil) {
       await sleep(POLL_MS);
     }

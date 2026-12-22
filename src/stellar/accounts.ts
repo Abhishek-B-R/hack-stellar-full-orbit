@@ -41,6 +41,7 @@ export async function fundWithFriendbot(
     } catch (error) {
       lastError = errorMessage(error);
     }
+    if (attempt < FRIENDBOT_ATTEMPTS) console.error(`  Friendbot is slow (${lastError}), retrying`);
     await sleep(1_500 * attempt);
   }
   throw new Error(`Friendbot could not fund ${publicKey}: ${lastError}`);

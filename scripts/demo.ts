@@ -29,7 +29,11 @@ const { values: flags } = parseArgs({
 });
 
 async function main(): Promise<void> {
+  const startedAt = Date.now();
   heading("Stipend: expense control for a team's AI agents, on Stellar testnet");
+  console.log(
+    `  ${dim("A full run takes about three to four minutes. Setup comes first (about a minute), then eight scripted steps.")}`,
+  );
   await requireFreePorts(Object.values(ports()));
   const environment = await provision(consoleOrigin(), (message) =>
     console.log(`  ${dim(message)}`),
@@ -66,6 +70,9 @@ async function main(): Promise<void> {
     console.error(`\n${red("The demo stopped early:")} ${errorMessage(error)}`);
   }
 
+  const seconds = Math.round((Date.now() - startedAt) / 1_000);
+  if (!failed)
+    console.log(`\n  ${dim(`Finished in ${Math.floor(seconds / 60)}m ${seconds % 60}s.`)}`);
   if (flags.exit || failed) {
     await services.stop();
     process.exitCode = failed ? 1 : 0;
@@ -88,5 +95,8 @@ try {
   await main();
 } catch (error) {
   console.error(`\n${red("The demo could not start:")} ${errorMessage(error)}`);
+  console.error(
+    "  Nothing was lost. Stellar testnet or Friendbot may be slow or resetting: wait a minute and run it again.",
+  );
   process.exitCode = 1;
 }
