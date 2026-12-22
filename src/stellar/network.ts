@@ -25,12 +25,15 @@ export const TESTNET: NetworkConfig = {
   explorerUrl: "https://stellar.expert/explorer/testnet",
 };
 
+/** The SDK refuses plain http unless told otherwise; a local node has nothing else. */
+const allowHttp = (url: string) => ({ allowHttp: url.startsWith("http://") });
+
 export function rpcServer(network: NetworkConfig = TESTNET): rpc.Server {
-  return new rpc.Server(network.rpcUrl);
+  return new rpc.Server(network.rpcUrl, allowHttp(network.rpcUrl));
 }
 
 export function horizonServer(network: NetworkConfig = TESTNET): Horizon.Server {
-  return new Horizon.Server(network.horizonUrl);
+  return new Horizon.Server(network.horizonUrl, allowHttp(network.horizonUrl));
 }
 
 export function txUrl(hash: string, network: NetworkConfig = TESTNET): string {
