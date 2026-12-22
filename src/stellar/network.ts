@@ -1,3 +1,4 @@
+import "../config.js";
 import { Horizon, Networks, rpc } from "@stellar/stellar-sdk";
 
 /** Everything needed to talk to one Stellar network. */

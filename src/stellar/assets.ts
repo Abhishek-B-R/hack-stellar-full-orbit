@@ -121,7 +121,10 @@ export async function acquireStablecoin(
   if (!(await contractExists(token.contractId, network))) {
     const op = Operation.createStellarAssetContract({ asset });
     if (op.body.type !== "invokeHostFunction") throw new Error("unexpected operation type");
-    await invokeHostFunction(op.body.invokeHostFunctionOp.hostFunction, { source: issuer, network });
+    await invokeHostFunction(op.body.invokeHostFunctionOp.hostFunction, {
+      source: issuer,
+      network,
+    });
   }
   return token;
 }
