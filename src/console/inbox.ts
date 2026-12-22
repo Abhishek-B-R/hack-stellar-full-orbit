@@ -5,10 +5,12 @@ import type { StipendErrorName } from "../stipend/errors.js";
 
 export type RequestStatus = "pending" | "approving" | "approved" | "denied";
 
-/** An approval request as the owner console tracks it. */
+/** An approval request as the console tracks it. */
 export interface ApprovalRequest {
   readonly id: string;
   readonly agentKey: string;
+  /** The agent's context rule on the team account. */
+  readonly ruleId: number;
   readonly agentLabel: string;
   readonly token: string;
   readonly payee: string;
@@ -28,9 +30,9 @@ export interface ApprovalRequest {
 export type NewApprovalRequest = Omit<ApprovalRequest, "id" | "createdAt" | "status">;
 
 /**
- * The owner's inbox of approval requests.
+ * The lead's inbox of approval requests.
  *
- * Requests are an off-chain convenience: they tell the owner what an agent
+ * Requests are an off-chain convenience: they tell the lead what an agent
  * wants. The approval itself is an on-chain transaction, so losing this file
  * loses pending questions but never an authorization.
  */

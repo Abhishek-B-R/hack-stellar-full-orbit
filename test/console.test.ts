@@ -3,12 +3,15 @@ import type { AddressInfo } from "node:net";
 import { Keypair } from "@stellar/stellar-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createConsole, type ConsoleAccount } from "../src/console/app.js";
-import { agentKeyOf, type Quote } from "../src/stipend/account.js";
+import type { LeadPasskey } from "../src/console/lead.js";
+import { invocation } from "../src/stellar/contract.js";
+import { agentKeyOf, type LeadCall, type Quote } from "../src/stipend/account.js";
 import { signApprovalRequest } from "../src/stipend/approval-request.js";
 import { PolicyDeniedError } from "../src/stipend/errors.js";
 import type { AgentState } from "../src/stipend/types.js";
-import { close, listen } from "../src/util/http.js";
+import { HttpError, close, listen } from "../src/util/http.js";
 import { TESTNET_USDC, tokenInfo } from "../src/stellar/assets.js";
+import { SimulationFailedError } from "../src/stellar/tx.js";
 
 /** Contract address of Circle's testnet USDC: public, not a credential. */
 const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
@@ -16,86 +19,175 @@ const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
 const ACCOUNT_ID = "CD5FFQNJ25QRGN5PMUUJP6H3MK6P5HZZPR5UKYPRBTIDAZMEBUCQJWOD";
 const TOKEN_ID = USDC_CONTRACT;
 const LEDGER = 1_000;
-const TX_HASH = "ab".repeat(32);
+const RESULT = { hash: "ab".repeat(32), feeCharged: 0n, returnValue: undefined };
 
-const owner = Keypair.random();
+const VERIFIER_ID = "CDOTEOOGEVGPDJ464GQCTAMVULIESOLUWA73O5K3ONSXTPGFWCO6SZLS";
+const ORACLE_ID = "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63";
+const LEAD = "lead-passkey";
+const DAY = 17_280;
+
 const agentKeypair = Keypair.random();
 const payee = Keypair.random().publicKey();
 
 function agentState(): AgentState {
   return {
+    ruleId: 1,
     key: agentKeyOf(agentKeypair),
     label: "research-agent",
+    validUntil: 50_000,
+    token: TOKEN_ID,
     frozen: false,
-    policy: {
-      token: TOKEN_ID,
+    params: {
       payees: [payee],
-      perCallLimit: 100_000n,
-      periodLimit: 500_000n,
-      periodLedgers: 720,
-      totalLimit: 2_500_000n,
-      validUntil: 50_000,
+      perCallUsd: 1_000_000n,
+      periodUsd: 5_000_000n,
+      periodLedgers: 30 * DAY,
+      oracle: ORACLE_ID,
+      oracleAsset: "USDC",
+      maxPriceAge: 3_600,
     },
-    usage: { periodStart: 0, periodSpent: 0n, totalSpent: 0n, approvedSpent: 0n, payments: 0 },
+    usage: {
+      periodStart: 0,
+      periodSpentUsd: 0n,
+      totalSpentUsd: 0n,
+      approvedSpent: 0n,
+      payments: 0,
+    },
     approvals: [],
   };
 }
 
-/** An in-memory account that records owner actions instead of sending transactions. */
+/** An in-memory account that records which calls the lead was asked to sign. */
 class FakeAccount implements ConsoleAccount {
   readonly contractId = ACCOUNT_ID;
-  quoteResult: Quote = { allowed: false, denial: new PolicyDeniedError(7) };
-  failApprove = false;
-  readonly approved: { agentKey: string; payee: string; amount: bigint; validUntil: number }[] = [];
-  readonly frozen: { agentKey: string; frozen: boolean }[] = [];
-  private readonly state = agentState();
+  readonly contracts = {
+    policyId: ORACLE_ID,
+    ed25519VerifierId: VERIFIER_ID,
+    webauthnVerifierId: VERIFIER_ID,
+  };
+  quoteResult: Quote = { allowed: false, denial: new PolicyDeniedError(6) };
+  failPrepay = false;
+  readonly calls: unknown[][] = [];
+  readonly prepaid: { ruleId: number; ledgers: number }[] = [];
+  readonly state: AgentState[] = [agentState()];
 
-  async agents() {
-    return [this.state];
+  private call(...args: unknown[]): LeadCall {
+    this.calls.push(args);
+    return invocation(ACCOUNT_ID, String(args[0]), []);
   }
-  async agent(agentKey: string) {
-    return agentKey === this.state.key ? this.state : undefined;
+  async agents() {
+    return this.state;
   }
   async quote() {
     return this.quoteResult;
   }
-  async setFrozen(_owner: Keypair, agentKey: string, frozen: boolean) {
-    this.frozen.push({ agentKey, frozen });
-    return { hash: TX_HASH, feeCharged: 0n, returnValue: undefined };
+  addAgentCall(agent: Parameters<ConsoleAccount["addAgentCall"]>[0]) {
+    return this.call("add", agent);
   }
-  async approve(
-    _owner: Keypair,
-    agentKey: string,
-    approvedPayee: string,
-    amount: bigint,
-    validUntil: number,
-  ) {
-    if (this.failApprove) throw new Error("network down");
-    this.approved.push({ agentKey, payee: approvedPayee, amount, validUntil });
-    return { hash: TX_HASH, feeCharged: 0n, returnValue: undefined };
+  removeRuleCall(ruleId: number) {
+    return this.call("remove", ruleId);
+  }
+  setFrozenCall(ruleId: number, frozen: boolean) {
+    return this.call("freeze", ruleId, frozen);
+  }
+  approveCall(ruleId: number, to: string, amount: bigint, validUntil: number) {
+    return this.call("approve", ruleId, to, amount, validUntil);
+  }
+  async prepayAgentStorage(ruleId: number, ledgers: number) {
+    if (this.failPrepay) throw new Error("out of XLM");
+    this.prepaid.push({ ruleId, ledgers });
+    return RESULT;
+  }
+}
+
+/** Stands in for the passkey prompt and the transaction behind it. */
+class FakeSigning {
+  readonly leads = new Set<string>();
+  readonly open = new Set<string>();
+  submitted = 0;
+  /** What submitting does; tests replace it to fail or to wait. */
+  submit: () => Promise<void> = async () => undefined;
+
+  register(passkey: LeadPasskey) {
+    this.leads.add(passkey.credentialId);
+  }
+  knows(credentialId: string) {
+    return this.leads.has(credentialId);
+  }
+  async begin(_call: unknown, credentialId: string) {
+    if (!this.knows(credentialId)) throw new HttpError(403, "not a lead", "unknown_passkey");
+    const sessionId = `session-${this.open.size + this.submitted + 1}`;
+    this.open.add(sessionId);
+    return { sessionId, challenge: "AAAA", credentialId };
+  }
+  async finish(sessionId: string) {
+    this.open.delete(sessionId);
+    await this.submit();
+    this.submitted += 1;
+    return RESULT;
+  }
+  cancel(sessionId: string) {
+    this.open.delete(sessionId);
   }
 }
 
 let account: FakeAccount;
+let signing: FakeSigning;
+let enrolled: string[];
+let enroll: () => Promise<number>;
 let server: Server;
 let base: string;
-let ownerToken: string;
+let consoleToken: string;
 
 beforeEach(async () => {
   account = new FakeAccount();
+  signing = new FakeSigning();
+  enrolled = [];
+  enroll = async () => 9;
   const created = createConsole({
     account,
-    owner,
-    token: { code: "USDC", issuer: owner.publicKey(), contractId: TOKEN_ID, isCircleUsdc: true },
+    feePayer: Keypair.random(),
+    leads: [{ credentialId: LEAD, publicKey: new Uint8Array(65), ruleId: 0 }],
+    enrollLead: async ({ credentialId }) => {
+      enrolled.push(credentialId);
+      return enroll();
+    },
+    token: tokenInfo(TESTNET_USDC),
+    pricing: { oracle: ORACLE_ID, oracleAsset: "USDC", maxPriceAge: 3_600 },
     startLedger: LEDGER,
     script: "/* ui */",
     latestLedger: async () => LEDGER,
+    signing,
   });
-  ownerToken = created.ownerToken;
+  consoleToken = created.consoleToken;
   server = await listen(created.app, 0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterEach(() => close(server));
+
+const ASSERTION = {
+  authenticatorData: "AAAA",
+  clientDataJson: "AAAA",
+  signature: "A".repeat(86),
+};
+
+/** Asks for a passkey prompt; returns the raw response. */
+const begin = (action: unknown, credentialId = LEAD, token: string | undefined = consoleToken) =>
+  post("/api/lead/actions", { credentialId, action }, token);
+const finish = (sessionId: string, token: string | undefined = consoleToken) =>
+  post(`/api/lead/actions/${sessionId}`, ASSERTION, token);
+
+/** Runs an action through both steps, as the UI does. */
+async function perform(action: unknown): Promise<Response> {
+  const begun = await begin(action);
+  if (!begun.ok) return begun;
+  return finish(((await begun.json()) as { sessionId: string }).sessionId);
+}
+
+async function statusOf(requestId: string): Promise<string> {
+  const response = await fetch(`${base}/api/requests/${requestId}`);
+  return ((await response.json()) as { status: string }).status;
+}
 
 function post(path: string, body: unknown, token?: string): Promise<Response> {
   return fetch(base + path, {
@@ -124,7 +216,7 @@ async function fileRequest(): Promise<string> {
 }
 
 describe("approval requests from agents", () => {
-  it("accepts a signed request for a payment the policy refuses", async () => {
+  it("accepts a signed request for a payment the budget refuses", async () => {
     const response = await post("/api/requests", signedRequest());
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({
@@ -177,12 +269,20 @@ describe("approval requests from agents", () => {
   });
 
   it("refuses requests an approval cannot help with", async () => {
-    account.quoteResult = { allowed: true, route: "Policy" };
+    account.quoteResult = { allowed: true, route: "Budget", usd: 1n };
     expect((await post("/api/requests", signedRequest())).status).toBe(409);
     account.quoteResult = { allowed: false, denial: new PolicyDeniedError(2) };
     const frozen = await post("/api/requests", signedRequest());
     expect(frozen.status).toBe(409);
     expect(await frozen.json()).toMatchObject({ error: "not_approvable" });
+  });
+
+  it("refuses requests for a token the agent has no budget in", async () => {
+    expect((await post("/api/requests", signedRequest({ token: VERIFIER_ID }))).status).toBe(409);
+  });
+
+  it("rejects payees that are not Stellar addresses", async () => {
+    expect((await post("/api/requests", signedRequest({ payee: "nobody" }))).status).toBe(400);
   });
 
   it("caps the number of open requests per agent", async () => {
@@ -197,67 +297,198 @@ describe("approval requests from agents", () => {
   });
 });
 
-describe("owner actions", () => {
-  it("require the console token", async () => {
+describe("lead actions", () => {
+  const freeze = { type: "freeze", ruleId: 1, frozen: true };
+
+  it("require the console token at every step", async () => {
     const id = await fileRequest();
-    const key = agentKeyOf(agentKeypair);
-    for (const token of [undefined, "wrong", "0".repeat(ownerToken.length)]) {
-      expect((await post(`/api/requests/${id}/approve`, {}, token)).status).toBe(403);
+    for (const token of ["", "wrong", "0".repeat(consoleToken.length)]) {
+      expect((await begin(freeze, LEAD, token)).status).toBe(403);
+      expect((await finish("session-1", token)).status).toBe(403);
       expect((await post(`/api/requests/${id}/deny`, {}, token)).status).toBe(403);
-      expect((await post(`/api/agents/${key}/freeze`, { frozen: true }, token)).status).toBe(403);
+      const enrollment = { credentialId: "x", publicKey: "BA".padEnd(87, "A") };
+      expect((await post("/api/lead/passkeys", enrollment, token)).status).toBe(403);
     }
-    expect(account.approved).toHaveLength(0);
-    expect(account.frozen).toHaveLength(0);
+    expect(account.calls).toHaveLength(0);
+    expect(enrolled).toHaveLength(0);
+  });
+
+  it("require a passkey that is a lead", async () => {
+    expect((await begin(freeze, "stranger")).status).toBe(403);
+  });
+
+  it("change nothing until the passkey has answered", async () => {
+    const id = await fileRequest();
+    const begun = await begin({ type: "approve", requestId: id });
+    expect(begun.status).toBe(201);
+    expect(signing.submitted).toBe(0);
+    expect(await statusOf(id)).toBe("pending");
   });
 
   it("approve exactly what the agent asked for, once", async () => {
     const id = await fileRequest();
-    const response = await post(`/api/requests/${id}/approve`, {}, ownerToken);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ status: "approved", approvalTx: TX_HASH });
-    expect(account.approved).toEqual([
-      { agentKey: agentKeyOf(agentKeypair), payee, amount: 7_500_000n, validUntil: LEDGER + 720 },
-    ]);
-    expect((await post(`/api/requests/${id}/approve`, {}, ownerToken)).status).toBe(409);
-    expect((await post(`/api/requests/${id}/deny`, {}, ownerToken)).status).toBe(409);
-    expect(account.approved).toHaveLength(1);
+    const response = await perform({ type: "approve", requestId: id });
+    expect(await response.json()).toEqual({ txHash: RESULT.hash });
+    expect(account.calls).toEqual([["approve", 1, payee, 7_500_000n, LEDGER + 720]]);
+    expect(await statusOf(id)).toBe("approved");
+    expect((await perform({ type: "approve", requestId: id })).status).toBe(409);
+    expect((await post(`/api/requests/${id}/deny`, {}, consoleToken)).status).toBe(409);
+    expect(signing.submitted).toBe(1);
   });
 
-  it("leave the request pending when the approval transaction fails", async () => {
+  it("submit one approval when two prompts for a request are answered at once", async () => {
     const id = await fileRequest();
-    account.failApprove = true;
-    const failed = await post(`/api/requests/${id}/approve`, {}, ownerToken);
-    expect(failed.status).toBe(500);
-    expect(await failed.json()).toEqual({
-      error: "internal_error",
-      message: "internal server error",
-    });
-    const status = (await (await fetch(`${base}/api/requests/${id}`)).json()) as { status: string };
-    expect(status.status).toBe("pending");
-    account.failApprove = false;
-    expect((await post(`/api/requests/${id}/approve`, {}, ownerToken)).status).toBe(200);
-  });
-
-  it("deny without touching the chain", async () => {
-    const id = await fileRequest();
-    const response = await post(`/api/requests/${id}/deny`, {}, ownerToken);
-    expect(await response.json()).toMatchObject({ status: "denied" });
-    expect(account.approved).toHaveLength(0);
-  });
-
-  it("freeze known agents and reject unknown or malformed keys", async () => {
-    const key = agentKeyOf(agentKeypair);
-    expect((await post(`/api/agents/${key}/freeze`, { frozen: true }, ownerToken)).status).toBe(
-      200,
+    const action = { type: "approve", requestId: id };
+    const sessions = await Promise.all([begin(action), begin(action)]);
+    const ids = await Promise.all(
+      sessions.map(async (r) => ((await r.json()) as { sessionId: string }).sessionId),
     );
-    expect(account.frozen).toEqual([{ agentKey: key, frozen: true }]);
-    expect(
-      (await post(`/api/agents/${"0".repeat(64)}/freeze`, { frozen: true }, ownerToken)).status,
-    ).toBe(404);
-    expect((await post(`/api/agents/nope/freeze`, { frozen: true }, ownerToken)).status).toBe(400);
-    expect((await post(`/api/agents/${key}/freeze`, { frozen: "yes" }, ownerToken)).status).toBe(
+    signing.submit = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const answers = await Promise.all(ids.map((session) => finish(session)));
+    expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409]);
+    expect(signing.submitted).toBe(1);
+  });
+
+  it("leave the request open when the transaction fails, without leaking details", async () => {
+    const id = await fileRequest();
+    signing.submit = () => Promise.reject(new Error("secret internals"));
+    const failed = await perform({ type: "approve", requestId: id });
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).not.toContain("secret");
+    expect(await statusOf(id)).toBe("pending");
+    signing.submit = () => Promise.reject(new SimulationFailedError("Error(Auth, Invalid)"));
+    expect((await perform({ type: "approve", requestId: id })).status).toBe(422);
+    signing.submit = async () => undefined;
+    expect((await perform({ type: "approve", requestId: id })).status).toBe(200);
+  });
+
+  it("refuse to approve a request that was denied while the prompt was open", async () => {
+    const id = await fileRequest();
+    const begun = await begin({ type: "approve", requestId: id });
+    const { sessionId } = (await begun.json()) as { sessionId: string };
+    expect((await post(`/api/requests/${id}/deny`, {}, consoleToken)).status).toBe(200);
+    expect((await finish(sessionId)).status).toBe(409);
+    expect(signing.submitted).toBe(0);
+    expect(await statusOf(id)).toBe("denied");
+  });
+
+  it("freeze and remove known agents only, never the lead's own rule", async () => {
+    expect((await perform(freeze)).status).toBe(200);
+    expect((await perform({ type: "remove-agent", ruleId: 1 })).status).toBe(200);
+    expect(account.calls).toEqual([
+      ["freeze", 1, true],
+      ["remove", 1],
+    ]);
+    expect((await perform({ type: "remove-agent", ruleId: 7 })).status).toBe(404);
+    expect((await perform({ type: "remove-agent", ruleId: 0 })).status).toBe(400);
+    expect((await perform({ type: "drain" })).status).toBe(400);
+  });
+
+  it("drop a prompt the lead dismissed", async () => {
+    const { sessionId } = (await (await begin(freeze)).json()) as { sessionId: string };
+    const response = await fetch(`${base}/api/lead/actions/${sessionId}`, {
+      method: "DELETE",
+      headers: { "x-console-token": consoleToken },
+    });
+    expect(response.status).toBe(204);
+    expect((await finish(sessionId)).status).toBe(404);
+  });
+});
+
+describe("adding an agent", () => {
+  const newcomer = Keypair.random();
+  const action = {
+    type: "add-agent",
+    label: "support-agent",
+    publicKey: newcomer.publicKey(),
+    perCallUsd: "0.5",
+    monthlyUsd: "25",
+    payees: [payee, payee],
+    validDays: 30,
+  };
+  const joins = () => {
+    signing.submit = async () => {
+      account.state.push({ ...agentState(), ruleId: 2, key: agentKeyOf(newcomer) });
+    };
+  };
+
+  it("creates the budget in dollars and prepays its storage", async () => {
+    joins();
+    expect(await (await perform(action)).json()).toEqual({ txHash: RESULT.hash });
+    expect(account.calls[0]?.[1]).toMatchObject({
+      agentKey: agentKeyOf(newcomer),
+      validUntil: LEDGER + 30 * DAY,
+      params: {
+        payees: [payee],
+        perCallUsd: 5_000_000n,
+        periodUsd: 250_000_000n,
+        periodLedgers: 30 * DAY,
+        oracle: ORACLE_ID,
+      },
+    });
+    expect(account.prepaid).toEqual([{ ruleId: 2, ledgers: 30 * DAY }]);
+  });
+
+  it("reports success with a warning when only the prepayment failed", async () => {
+    joins();
+    account.failPrepay = true;
+    const response = await perform(action);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      txHash: RESULT.hash,
+      warning: expect.stringContaining("storage"),
+    });
+  });
+
+  it("rejects duplicate keys and malformed budgets", async () => {
+    const twice = { ...action, publicKey: agentKeypair.publicKey() };
+    expect((await begin(twice)).status).toBe(409);
+    for (const bad of [
+      { perCallUsd: "0" },
+      { perCallUsd: "26" },
+      { monthlyUsd: "-1" },
+      { monthlyUsd: "1e9" },
+      { label: "a name longer than twenty" },
+      { label: "" },
+      { publicKey: "GNOPE" },
+      { payees: ["GNOPE"] },
+      { validDays: 91 },
+      { validDays: 0 },
+    ]) {
+      expect((await begin({ ...action, ...bad })).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(account.calls).toHaveLength(0);
+  });
+});
+
+describe("enrolling a browser passkey", () => {
+  const point = (seed: number) =>
+    Buffer.concat([Buffer.from([4]), Buffer.alloc(64, seed)]).toString("base64url");
+  const enrollWith = (credentialId: string, publicKey = point(1)) =>
+    post("/api/lead/passkeys", { credentialId, publicKey }, consoleToken);
+
+  it("makes it a lead and then closes enrollment", async () => {
+    expect((await enrollWith("browser")).status).toBe(201);
+    expect((await begin({ type: "freeze", ruleId: 1, frozen: true }, "browser")).status).toBe(201);
+    expect((await enrollWith("intruder", point(2))).status).toBe(403);
+    expect(enrolled).toEqual(["browser"]);
+  });
+
+  it("lets only one of two simultaneous enrollments through", async () => {
+    enroll = () => new Promise((resolve) => setTimeout(() => resolve(9), 30));
+    const answers = await Promise.all([enrollWith("one"), enrollWith("two", point(2))]);
+    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 403]);
+  });
+
+  it("stays open after a failed attempt and rejects malformed keys", async () => {
+    enroll = () => Promise.reject(new Error("network down"));
+    expect((await enrollWith("browser")).status).toBe(500);
+    expect((await enrollWith("browser", Buffer.alloc(65, 9).toString("base64url"))).status).toBe(
       400,
     );
+    expect((await enrollWith("browser", "short")).status).toBe(400);
+    enroll = async () => 9;
+    expect((await enrollWith("browser")).status).toBe(201);
   });
 });
 
@@ -278,9 +509,9 @@ describe("console pages", () => {
     expect(status).toBe(403);
   });
 
-  it("serves the page with the owner token and returns 404 for unknown requests", async () => {
+  it("serves the page with the console token and returns 404 for unknown requests", async () => {
     const html = await (await fetch(base + "/")).text();
-    expect(html).toContain(`content="${ownerToken}"`);
+    expect(html).toContain(`content="${consoleToken}"`);
     expect((await fetch(`${base}/api/requests/missing`)).status).toBe(404);
   });
 });

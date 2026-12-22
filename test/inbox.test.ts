@@ -7,6 +7,7 @@ import { ApprovalInbox, type NewApprovalRequest } from "../src/console/inbox.js"
 const request: NewApprovalRequest = {
   agentKey: "a".repeat(64),
   agentLabel: "research-agent",
+  ruleId: 1,
   token: "CTOKEN",
   payee: "GPAYEE",
   amount: "7500000",

@@ -10,6 +10,40 @@ export interface Payment {
   readonly payee: string;
   /** Token units as a decimal string. */
   readonly amount: string;
+  /**
+   * Context rule of the account that authorized the payment, read from the
+   * transaction's signed authorization. Identifies the agent, or the lead.
+   */
+  readonly ruleId: number | undefined;
+}
+
+/** Id of the context rule under which `accountId` authorized a transaction's operation. */
+export function authorizingRule(
+  envelope: xdr.TransactionEnvelope,
+  accountId: string,
+): number | undefined {
+  const tx =
+    envelope.type === "envelopeTypeTxFeeBump"
+      ? envelope.value.tx.innerTx.v1.tx
+      : envelope.type === "envelopeTypeTx"
+        ? envelope.value.tx
+        : undefined;
+  for (const operation of tx?.operations ?? []) {
+    if (operation.body.type !== "invokeHostFunction") continue;
+    for (const { credentials } of operation.body.invokeHostFunctionOp.auth) {
+      const signed =
+        credentials.type === "sorobanCredentialsAddress"
+          ? credentials.address
+          : credentials.type === "sorobanCredentialsAddressV2"
+            ? credentials.addressV2
+            : undefined;
+      if (!signed || Address.fromScAddress(signed.address).toString() !== accountId) continue;
+      const payload = scValToNative(signed.signature) as { context_rule_ids?: unknown } | null;
+      const ids = payload?.context_rule_ids;
+      if (Array.isArray(ids) && typeof ids[0] === "number") return ids[0];
+    }
+  }
+  return undefined;
 }
 
 const PAGE_SIZE = 200;
@@ -75,8 +109,9 @@ export class PaymentFeed {
         startLedger = Number(oldest);
         continue;
       }
+      // Oldest first, a few at a time: each payment needs its transaction looked up.
       for (const event of page.events) {
-        this.record(event);
+        await this.record(event);
       }
       if (page.events.length < PAGE_SIZE) break;
       const last = page.events[page.events.length - 1];
@@ -87,13 +122,13 @@ export class PaymentFeed {
     if (this.payments.length > MAX_KEPT) this.payments.splice(0, this.payments.length - MAX_KEPT);
   }
 
-  private record(event: {
+  private async record(event: {
     txHash: string;
     ledger: number;
     ledgerClosedAt: string;
     topic: xdr.ScVal[];
     value: xdr.ScVal;
-  }): void {
+  }): Promise<void> {
     if (this.payments.some((payment) => payment.txHash === event.txHash)) return;
     const payee = event.topic[2];
     if (!payee) return;
@@ -112,6 +147,14 @@ export class PaymentFeed {
       at: event.ledgerClosedAt,
       payee: String(scValToNative(payee)),
       amount: amount.toString(),
+      ruleId: await this.ruleOf(event.txHash),
     });
+  }
+
+  private async ruleOf(txHash: string): Promise<number | undefined> {
+    const tx = await rpcServer(this.network).getTransaction(txHash);
+    return "envelopeXdr" in tx && tx.envelopeXdr
+      ? authorizingRule(tx.envelopeXdr, this.accountId)
+      : undefined;
   }
 }
