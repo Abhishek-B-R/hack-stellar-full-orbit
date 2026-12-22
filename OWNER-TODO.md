@@ -3,11 +3,10 @@
 Things only the repository owner can do before the deadline (2026-12-29). Everything else is
 in the repo and verified.
 
-## 1. Merge and make the repository public
+## 1. Push and make the repository public
 
-- [ ] Review and merge the open pull request into `main`. Judges look at the repo as it stands
-      at the deadline, and the README links assume `main`.
-- [ ] Optionally delete the working branch after merging so only `main` remains.
+- [ ] Push `main`. Judges look at the repo as it stands at the deadline, and the README links
+      assume `main`.
 - [ ] Settings, General, Danger Zone, Change visibility: make the repository **public**.
 - [ ] Add a short description and topics on the repo page, for example: `stellar`, `soroban`,
       `x402`, `mcp`, `smart-accounts`, `passkeys`, `ai-agents`.
@@ -108,5 +107,5 @@ Record the terminal and the browser side by side.
   again. The demo also renews them when less than a day is left.
 - If Stellar testnet is reset before judging, the next `npm run demo -- --record` deploys the
   contracts again and rewrites the README table. Commit both changed files.
-- The secret scanning check on the pull request reports a finding in an old commit. It is the
-  public address of Circle's testnet USDC contract, not a credential.
+- If GitHub secret scanning reports a finding in an old commit, it is the public address of
+  Circle's testnet USDC contract, not a credential.
