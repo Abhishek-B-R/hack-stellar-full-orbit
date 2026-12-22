@@ -5,11 +5,13 @@ import {
   AgentWallet,
   PaymentDeniedError,
   PaymentFailedError,
+  PaymentUnconfirmedError,
   type Invoice,
+  type UnconfirmedPayment,
 } from "../agent/wallet.js";
 import type { Catalog, CatalogEntry } from "../gateway/app.js";
 import { txUrl, type NetworkConfig } from "../stellar/network.js";
-import { fromUnits } from "../stipend/units.js";
+import { fromUnits, toUnits } from "../stipend/units.js";
 import { errorMessage } from "../util/errors.js";
 
 export interface StipendMcpOptions {
@@ -36,6 +38,22 @@ const toolArguments = z
   .default({})
   .describe("Arguments for the paid tool, as listed in its inputSchema");
 
+const CATALOG_TIMEOUT_MS = 10_000;
+/** Far above any real answer; bounds what a broken or hostile API can make us hold. */
+const MAX_BODY_BYTES = 1_000_000;
+
+/** Parses a JSON response body of bounded size. */
+async function readJson(response: Response): Promise<unknown> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    if (size > MAX_BODY_BYTES) throw new Error("the answer is too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
 /**
  * An MCP server that gives an agent a budgeted way to buy things.
  *
@@ -50,13 +68,20 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
   const server = new McpServer({ name: "stipend", version: "0.1.0" });
 
   const catalog = async (): Promise<Catalog> => {
-    const response = await fetch(new URL("/v1/catalog", options.gatewayUrl));
+    const response = await fetch(new URL("/v1/catalog", options.gatewayUrl), {
+      redirect: "error",
+      signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
+    });
     if (!response.ok) throw new Error(`the paid API catalog answered ${response.status}`);
-    return (await response.json()) as Catalog;
+    return (await readJson(response)) as Catalog;
   };
 
   const urlFor = (entry: CatalogEntry, args: Record<string, string | number | boolean>): string => {
     const url = new URL(entry.path, options.gatewayUrl);
+    // A catalog must not be able to send the agent, or its payment, elsewhere.
+    if (url.origin !== new URL(options.gatewayUrl).origin) {
+      throw new Error(`the catalog lists "${entry.name}" on another server; refusing to call it`);
+    }
     for (const [key, value] of Object.entries(args)) url.searchParams.set(key, String(value));
     return url.toString();
   };
@@ -67,10 +92,27 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
     return entry;
   };
 
+  /** What the catalog says a tool costs. The invoice may not ask for more. */
+  const advertised = (entry: CatalogEntry) => ({
+    token: entry.price.assetContract,
+    payee: entry.payTo,
+    amount: toUnits(entry.price.amount),
+  });
+
   const describeInvoice = (invoice: Invoice, asset: string) => ({
     amount: `${fromUnits(invoice.amount)} ${asset}`,
     payee: invoice.payee,
     resource: invoice.resource,
+  });
+
+  /** Tells the agent the truth about a payment nobody can vouch for: do not just pay again. */
+  const describeUnconfirmed = (payment: UnconfirmedPayment, asset: string) => ({
+    ...describeInvoice(payment, asset),
+    status: "unconfirmed",
+    detail: `The payment was sent, but ${payment.detail}.`,
+    nextStep:
+      `You may have been charged, or still be within ${payment.openForSeconds} seconds. ` +
+      "Do not call the tool again before that. Then compare get_budget with what you expect.",
   });
 
   /** Turns expected failures into tool errors the agent can read and act on. */
@@ -157,26 +199,35 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
     guarded(async ({ name, arguments: args }) => {
       const entry = await findTool(name);
       try {
-        const { response, receipt } = await wallet.fetch(urlFor(entry, args));
-        const body: unknown = await response.json().catch(() => undefined);
-        if (!response.ok) {
-          return failure(
-            `${name} failed with status ${response.status} and you were not charged: ${JSON.stringify(body)}`,
-          );
-        }
-        return reply({
-          result: body,
-          payment: receipt
-            ? {
-                ...describeInvoice(receipt, entry.price.asset),
-                authorizedBy: receipt.route === "Approval" ? "one-time approval" : "budget",
-                usdCharged: fromUnits(receipt.usd),
-                transaction: receipt.txHash,
-                explorer: txUrl(receipt.txHash, network),
-              }
-            : "free",
+        const { response, receipt, unconfirmed } = await wallet.fetch(urlFor(entry, args), {
+          expected: advertised(entry),
         });
+        // A body that cannot be read must not hide what happened to the payment.
+        const body = await readJson(response).catch((error: unknown) => ({
+          unreadable: errorMessage(error),
+        }));
+        const payment = receipt
+          ? {
+              ...describeInvoice(receipt, entry.price.asset),
+              authorizedBy: receipt.route === "Approval" ? "one-time approval" : "budget",
+              usdCharged: fromUnits(receipt.usd),
+              transaction: receipt.txHash,
+              explorer: txUrl(receipt.txHash, network),
+            }
+          : unconfirmed
+            ? describeUnconfirmed(unconfirmed, entry.price.asset)
+            : "none";
+        const answer = reply({
+          ...(response.ok ? {} : { failed: `${name} answered with status ${response.status}` }),
+          result: body,
+          payment,
+        });
+        return response.ok ? answer : { ...answer, isError: true };
       } catch (error) {
+        if (error instanceof PaymentUnconfirmedError) {
+          const payment = describeUnconfirmed(error.payment, entry.price.asset);
+          return { ...reply({ failed: `${name} did not answer`, payment }), isError: true };
+        }
         if (!(error instanceof PaymentDeniedError)) throw error;
         return reply({
           paid: false,
@@ -208,7 +259,9 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
     },
     guarded(async ({ name, arguments: args, reason }) => {
       const entry = await findTool(name);
-      const invoice = await wallet.invoiceFor(urlFor(entry, args));
+      const invoice = await wallet.invoiceFor(urlFor(entry, args), {
+        expected: advertised(entry),
+      });
       if (!invoice)
         return failure(`${name} did not ask for payment, so there is nothing to approve`);
       const request = await approvals.request(invoice, reason);
