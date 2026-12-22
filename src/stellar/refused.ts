@@ -14,7 +14,7 @@ import { signAccountEntry, type AccountSigner } from "../stipend/auth.js";
 import { address } from "../stipend/types.js";
 import { invocation } from "./contract.js";
 import { TESTNET, rpcServer, type NetworkConfig } from "./network.js";
-import { SimulationFailedError } from "./tx.js";
+import { SimulationFailedError, inOrder } from "./tx.js";
 
 /** A token transfer out of a smart account, authorized by one of its signers. */
 export interface AccountTransfer {
@@ -34,9 +34,18 @@ export interface RefusedTx {
   readonly errorCode: number;
 }
 
+/** The transaction failed, but for another reason than the one it was meant to show. */
+export class UnexpectedOutcomeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnexpectedOutcomeError";
+  }
+}
+
 type SorobanData = xdr.SorobanTransactionData;
 
 const SIGNATURE_LEDGERS = 60;
+const TX_TIMEOUT_SECONDS = 120;
 /** Headroom over the simulated resources, since the refused call was never simulated itself. */
 const RESOURCE_MARGIN = 1.5;
 
@@ -63,7 +72,7 @@ async function signedTransfer(
       networkPassphrase: network.passphrase,
     })
       .addOperation(Operation.invokeHostFunction({ func, auth }))
-      .setTimeout(120);
+      .setTimeout(TX_TIMEOUT_SECONDS);
     if (data) builder.setSorobanData(data);
     return builder.build();
   };
@@ -121,88 +130,90 @@ export async function captureResources(
  *   would prove nothing about the policy.
  * @throws when the transfer goes through after all or fails for another reason.
  */
-export async function submitRefusedTransfer(
+export function submitRefusedTransfer(
   transfer: AccountTransfer,
   template: { readonly data: SorobanData; readonly resourceFee: bigint },
   expectedError: number,
   feePayer: Keypair,
   network: NetworkConfig = TESTNET,
 ): Promise<RefusedTx> {
-  const server = rpcServer(network);
-  const { build, auth, recorded } = await signedTransfer(transfer, feePayer, network);
+  return inOrder(feePayer.publicKey(), async () => {
+    const server = rpcServer(network);
+    const { build, auth, recorded } = await signedTransfer(transfer, feePayer, network);
 
-  const { resources: ownResources } = recorded.transactionData.build();
-  const own = ownResources.footprint;
-  const base = template.data.resources;
-  const seen = new Set<string>();
-  const unique = (keys: xdr.LedgerKey[]) =>
-    keys.filter((key) => {
-      const id = Buffer.from(key.toXdr()).toString("base64");
-      return seen.has(id) ? false : Boolean(seen.add(id));
+    const { resources: ownResources } = recorded.transactionData.build();
+    const own = ownResources.footprint;
+    const base = template.data.resources;
+    const seen = new Set<string>();
+    const unique = (keys: xdr.LedgerKey[]) =>
+      keys.filter((key) => {
+        const id = Buffer.from(key.toXdr()).toString("base64");
+        return seen.has(id) ? false : Boolean(seen.add(id));
+      });
+    const grow = (value: number) => Math.ceil(value * RESOURCE_MARGIN);
+    // The nonce of the template's signature is not part of this transaction.
+    const relevant = (key: xdr.LedgerKey) =>
+      !(key.type === "contractData" && key.contractData.key.type === "scvLedgerKeyNonce");
+    const nonces = auth.flatMap((entry) => {
+      const { credentials } = entry;
+      const signed =
+        credentials.type === "sorobanCredentialsAddress"
+          ? credentials.address
+          : credentials.type === "sorobanCredentialsAddressV2"
+            ? credentials.addressV2
+            : undefined;
+      if (!signed) return [];
+      return [
+        xdr.LedgerKey.contractData(
+          new xdr.LedgerKeyContractData({
+            contract: signed.address,
+            key: xdr.ScVal.scvLedgerKeyNonce(new xdr.ScNonceKey({ nonce: signed.nonce })),
+            durability: xdr.ContractDataDurability.temporary,
+          }),
+        ),
+      ];
     });
-  const grow = (value: number) => Math.ceil(value * RESOURCE_MARGIN);
-  // The nonce of the template's signature is not part of this transaction.
-  const relevant = (key: xdr.LedgerKey) =>
-    !(key.type === "contractData" && key.contractData.key.type === "scvLedgerKeyNonce");
-  const nonces = auth.flatMap((entry) => {
-    const { credentials } = entry;
-    const signed =
-      credentials.type === "sorobanCredentialsAddress"
-        ? credentials.address
-        : credentials.type === "sorobanCredentialsAddressV2"
-          ? credentials.addressV2
-          : undefined;
-    if (!signed) return [];
-    return [
-      xdr.LedgerKey.contractData(
-        new xdr.LedgerKeyContractData({
-          contract: signed.address,
-          key: xdr.ScVal.scvLedgerKeyNonce(new xdr.ScNonceKey({ nonce: signed.nonce })),
-          durability: xdr.ContractDataDurability.temporary,
-        }),
-      ),
-    ];
-  });
-  const readWrite = unique([
-    ...nonces,
-    ...own.readWrite.filter(relevant),
-    ...base.footprint.readWrite.filter(relevant),
-  ]);
-  const readOnly = unique([...own.readOnly, ...base.footprint.readOnly]);
-  const resourceFee = BigInt(Math.ceil(Number(template.resourceFee) * 2));
-  const data = new SorobanDataBuilder()
-    .setFootprint(readOnly, readWrite)
-    // The transfer may touch entries the template does not, such as another
-    // payee's trustline, so byte limits have to cover both.
-    .setResources(
-      grow(base.instructions),
-      grow(base.diskReadBytes + ownResources.diskReadBytes),
-      grow(base.writeBytes + ownResources.writeBytes),
-    )
-    .setResourceFee(resourceFee)
-    .build();
+    const readWrite = unique([
+      ...nonces,
+      ...own.readWrite.filter(relevant),
+      ...base.footprint.readWrite.filter(relevant),
+    ]);
+    const readOnly = unique([...own.readOnly, ...base.footprint.readOnly]);
+    const resourceFee = BigInt(Math.ceil(Number(template.resourceFee) * 2));
+    const data = new SorobanDataBuilder()
+      .setFootprint(readOnly, readWrite)
+      // The transfer may touch entries the template does not, such as another
+      // payee's trustline, so byte limits have to cover both.
+      .setResources(
+        grow(base.instructions),
+        grow(base.diskReadBytes + ownResources.diskReadBytes),
+        grow(base.writeBytes + ownResources.writeBytes),
+      )
+      .setResourceFee(resourceFee)
+      .build();
 
-  const tx = build(auth, data);
-  tx.sign(feePayer);
-  const sent = await server.sendTransaction(tx);
-  if (sent.status !== "PENDING") {
-    throw new Error(`the network did not accept the transaction (${sent.status})`);
-  }
-  const result = await server.pollTransaction(sent.hash, { attempts: 40 });
-  if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-    throw new Error(`the account paid an invoice it should have refused (${sent.hash})`);
-  }
-  if (result.status !== rpc.Api.GetTransactionStatus.FAILED) {
-    throw new Error(`the transaction did not reach a ledger (${sent.hash})`);
-  }
-  const errorCodes = contractErrorCodes(result.diagnosticEventsXdr ?? []);
-  if (!errorCodes.includes(expectedError)) {
-    throw new Error(
-      `the transfer failed, but not with contract error ${expectedError} ` +
-        `(found: ${errorCodes.join(", ") || "none"}; ${sent.hash})`,
-    );
-  }
-  return { hash: sent.hash, ledger: result.ledger, errorCode: expectedError };
+    const tx = build(auth, data);
+    tx.sign(feePayer);
+    const sent = await server.sendTransaction(tx);
+    if (sent.status !== "PENDING") {
+      throw new Error(`the network did not accept the transaction (${sent.status})`);
+    }
+    const result = await server.pollTransaction(sent.hash, { attempts: TX_TIMEOUT_SECONDS + 15 });
+    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new Error(`the account paid an invoice it should have refused (${sent.hash})`);
+    }
+    if (result.status !== rpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error(`the transaction did not reach a ledger (${sent.hash})`);
+    }
+    const errorCodes = contractErrorCodes(result.diagnosticEventsXdr ?? []);
+    if (!errorCodes.includes(expectedError)) {
+      throw new UnexpectedOutcomeError(
+        `the transfer failed, but not with contract error ${expectedError} ` +
+          `(found: ${errorCodes.join(", ") || "none"}; ${sent.hash})`,
+      );
+    }
+    return { hash: sent.hash, ledger: result.ledger, errorCode: expectedError };
+  });
 }
 
 /** Contract error codes in a failed transaction's diagnostics, in order of appearance. */

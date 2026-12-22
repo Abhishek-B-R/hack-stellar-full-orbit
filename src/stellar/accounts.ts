@@ -7,7 +7,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { TESTNET, horizonServer, rpcServer, type NetworkConfig } from "./network.js";
-import { TransactionFailedError, sendAndConfirm, type SubmittedTx } from "./tx.js";
+import { TransactionFailedError, inOrder, sendAndConfirm, type SubmittedTx } from "./tx.js";
 import { errorMessage } from "../util/errors.js";
 
 const FRIENDBOT_ATTEMPTS = 4;
@@ -40,20 +40,22 @@ export async function fundWithFriendbot(
 }
 
 /** Submits classic (non Soroban) operations signed by a single key. */
-export async function submitClassic(
+export function submitClassic(
   source: Keypair,
   operations: xdr.Operation[],
   network: NetworkConfig = TESTNET,
 ): Promise<SubmittedTx> {
-  const account = await rpcServer(network).getAccount(source.publicKey());
-  const builder = new TransactionBuilder(account, {
-    fee: (Number(BASE_FEE) * 10).toString(),
-    networkPassphrase: network.passphrase,
-  }).setTimeout(TX_TIMEOUT_SECONDS);
-  for (const op of operations) builder.addOperation(op);
-  const tx = builder.build();
-  tx.sign(source);
-  return sendAndConfirm(tx, network);
+  return inOrder(source.publicKey(), async () => {
+    const account = await rpcServer(network).getAccount(source.publicKey());
+    const builder = new TransactionBuilder(account, {
+      fee: (Number(BASE_FEE) * 10).toString(),
+      networkPassphrase: network.passphrase,
+    }).setTimeout(TX_TIMEOUT_SECONDS);
+    for (const op of operations) builder.addOperation(op);
+    const tx = builder.build();
+    tx.sign(source);
+    return sendAndConfirm(tx, network);
+  });
 }
 
 /** Adds a trustline so `source` can hold a classic asset. */

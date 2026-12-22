@@ -6,6 +6,7 @@ import type { RequestView } from "../console/app.js";
 import type { Catalog } from "../gateway/app.js";
 import { rpcServer, txUrl } from "../stellar/network.js";
 import {
+  UnexpectedOutcomeError,
   captureResources,
   submitRefusedTransfer,
   type AccountTransfer,
@@ -17,7 +18,7 @@ import type { EvidenceRow } from "./evidence.js";
 import { ScriptedLead } from "./lead.js";
 import { bold, dim, green, heading, red, step, yellow } from "./print.js";
 import type { RunningServices } from "./services.js";
-import type { DemoAgent, DemoEnvironment } from "./setup.js";
+import type { DemoAgent, DemoEnvironment, PaymentTemplate } from "./setup.js";
 
 export interface ScenarioOptions {
   /** Wait for a person to approve in the console instead of the scripted passkey. */
@@ -131,10 +132,23 @@ export async function runScenario(
   const force = async (
     transfer: AccountTransfer,
     expectedError: number,
-    template = captureResources(transferBy(research, orbitData.publicKey(), 1n), feePayer),
+    template?: PaymentTemplate,
   ): Promise<string> => {
     step("a hijacked agent skips the check, signs anyway and submits straight to Stellar");
-    const refused = await submitRefusedTransfer(transfer, await template, expectedError, feePayer);
+    const attempt = async () =>
+      submitRefusedTransfer(
+        transfer,
+        template ??
+          (await captureResources(transferBy(research, orbitData.publicKey(), 1n), feePayer)),
+        expectedError,
+        feePayer,
+      );
+    // The oracle writes a new price entry every five minutes. A payment caught
+    // right then touches an entry its resources do not list; the next one is fine.
+    const refused = await attempt().catch((error: unknown) => {
+      if (error instanceof UnexpectedOutcomeError) return attempt();
+      throw error;
+    });
     console.log(
       `    ${red("failed on chain")} with contract error ${bold(String(refused.errorCode))}  ${dim(txUrl(refused.hash))}`,
     );
@@ -270,7 +284,7 @@ export async function runScenario(
     const expired = await force(
       transferBy(contractor, orbitData.publicKey(), price),
       EXPIRED_RULE_ERROR,
-      Promise.resolve(environment.contractorTemplate),
+      environment.contractorTemplate,
     );
     record(
       "Expired policy",
