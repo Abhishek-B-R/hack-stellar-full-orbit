@@ -9,7 +9,7 @@ import type {
   VendorView,
 } from "../src/console/app.js";
 import { api } from "./api.js";
-import { enrollPasskey, knownPasskey, performAction } from "./passkey.js";
+import { enrollPasskey, knownPasskey, performAction, setupCode } from "./passkey.js";
 import styles from "./styles.css";
 
 const REFRESH_MS = 3_000;
@@ -221,8 +221,23 @@ function AddAgent(props: { vendors: VendorView[]; act: Act }) {
   );
 }
 
-function Request(props: { request: RequestView; unit: string; explorerUrl: string; act: Act }) {
+/** Why approving a request would achieve nothing, if so. */
+function deadEnd(agent: AgentView | undefined): string | undefined {
+  if (!agent) return "This agent has been removed.";
+  if (agent.expired) return "This agent's key has expired.";
+  if (agent.frozen) return "This agent is frozen. Unfreeze it before you approve.";
+  return undefined;
+}
+
+function Request(props: {
+  request: RequestView;
+  agent: AgentView | undefined;
+  unit: string;
+  explorerUrl: string;
+  act: Act;
+}) {
   const { request, unit } = props;
+  const problem = request.status === "pending" ? deadEnd(props.agent) : undefined;
   return (
     <div class={`card request ${request.status}`}>
       <div class="row">
@@ -231,15 +246,27 @@ function Request(props: { request: RequestView; unit: string; explorerUrl: strin
           <b>
             {request.amount} {unit}
           </b>{" "}
-          to <b>{vendorName(request.payee)}</b>
+          to{" "}
+          {request.payee.name ? (
+            <b>{request.payee.name}</b>
+          ) : (
+            <>
+              <b>an unknown vendor</b> <span class="mono">{request.payee.address}</span>
+            </>
+          )}
         </div>
         <span class={`pill ${request.status}`}>{request.status}</span>
       </div>
-      <p>{request.reason}</p>
-      <p class="meta">
-        Refused by budget rule {request.deniedBy} · <span class="mono">{request.resource}</span>
+      <p>
+        The agent says: <q>{request.reason}</q>
       </p>
-      {request.approvalTx && (
+      <p class="meta">
+        Refused by budget rule {request.deniedBy}. The agent wants it for{" "}
+        <span class="mono">{request.resource}</span>, which nobody has checked. An approval covers
+        the amount and the vendor above, nothing else.
+      </p>
+      {problem && <p class="meta">{problem}</p>}
+      {request.status === "approved" && request.approvalTx && (
         <p class="meta">
           Approved on chain in{" "}
           <a
@@ -256,7 +283,7 @@ function Request(props: { request: RequestView; unit: string; explorerUrl: strin
         <div class="actions">
           <button
             class="primary"
-            disabled={!props.act.ready}
+            disabled={!props.act.ready || problem !== undefined}
             onClick={() => props.act.sign({ type: "approve", requestId: request.id })}
           >
             Approve once
@@ -286,8 +313,8 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
         </thead>
         <tbody>
           {props.payments.map((payment) => (
-            <tr key={payment.txHash}>
-              <td>{new Date(payment.at).toLocaleTimeString()}</td>
+            <tr key={payment.id}>
+              <td>{new Date(payment.at).toLocaleString()}</td>
               <td>{payment.paidBy}</td>
               <td>{vendorName(payment.payee)}</td>
               <td>
@@ -349,7 +376,8 @@ function App() {
   useEffect(() => {
     if (!accountId) return;
     knownPasskey(accountId).then(setPasskey, (reason: Error) => setNotice(reason.message));
-  }, [accountId]);
+    // Asked again once enrollment moves on: this browser's passkey may just have been accepted.
+  }, [accountId, overview?.enrollment]);
 
   const run = (task: () => Promise<string | undefined>) => {
     setBusy(true);
@@ -443,7 +471,12 @@ function App() {
             <b>You are a lead.</b> Your passkey signs every change below; the account contract
             checks it.
           </span>
-        ) : overview.canEnroll ? (
+        ) : overview.enrollment === "open" && !setupCode() ? (
+          <span>
+            <b>Watching only.</b> To act as the lead, open the setup link printed in the terminal
+            that runs this console.
+          </span>
+        ) : overview.enrollment === "open" ? (
           <>
             <span>
               <b>Watching only.</b> Set up a passkey on this device to approve payments and manage
@@ -454,7 +487,7 @@ function App() {
               disabled={busy}
               onClick={() =>
                 run(async () => {
-                  setPasskey(await enrollPasskey(account.contractId));
+                  setPasskey(await enrollPasskey(account.contractId, setupCode() ?? ""));
                   return undefined;
                 })
               }
@@ -480,6 +513,7 @@ function App() {
           <Request
             key={request.id}
             request={request}
+            agent={overview.agents.find((agent) => agent.ruleId === request.ruleId)}
             unit={unit}
             explorerUrl={overview.explorerUrl}
             act={act}
@@ -498,6 +532,11 @@ function App() {
       <AddAgent vendors={overview.vendors} act={act} />
 
       <h2>Payments</h2>
+      {overview.paymentsStale && (
+        <div class="banner" role="alert">
+          Stellar RPC did not return the latest payments. This list may be incomplete.
+        </div>
+      )}
       <Payments payments={overview.payments} unit={unit} explorerUrl={overview.explorerUrl} />
     </div>
   );

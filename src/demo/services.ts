@@ -7,13 +7,15 @@ import { createGatewayApp } from "../gateway/app.js";
 import { TESTNET, type NetworkConfig } from "../stellar/network.js";
 import { LEAD_RULE_ID } from "../stipend/account.js";
 import { passkeySignerScVal } from "../stipend/passkey.js";
-import { close, listen } from "../util/http.js";
+import { close, listen, listenOnLocalhost } from "../util/http.js";
 import { PRICING, createdRuleId, leadContext, type DemoEnvironment } from "./setup.js";
 
 export interface RunningServices {
   readonly consoleUrl: string;
   /** Token the lead endpoints of the console API require. */
   readonly consoleToken: string;
+  /** Link that lets one browser make its passkey a lead. Undefined when that is switched off. */
+  readonly setupUrl: string | undefined;
   readonly gatewayUrl: string;
   readonly facilitatorUrl: string;
   stop(): Promise<void>;
@@ -25,6 +27,10 @@ export const consoleOrigin = () => `http://localhost:${ports().console}`;
 /** Starts the facilitator, the paid API and the team console for one demo environment. */
 export async function startServices(
   environment: DemoEnvironment,
+  options: {
+    /** Whether a browser may set up a passkey. Pointless in a run nobody watches. */
+    readonly enroll: boolean;
+  },
   network: NetworkConfig = TESTNET,
 ): Promise<RunningServices> {
   const port = ports();
@@ -35,6 +41,7 @@ export async function startServices(
 
   const servers: Server[] = [];
   let consoleToken: string;
+  let setupUrl: string | undefined;
   try {
     servers.push(
       await listen(
@@ -63,11 +70,15 @@ export async function startServices(
       leads: [{ credentialId: lead.credentialId, publicKey: lead.publicKey, ruleId: LEAD_RULE_ID }],
       // The run's own passkey vouches for the one in your browser. It is held
       // by the demo process, not by the console.
-      enrollLead: async ({ publicKey }) => {
-        const signer = passkeySignerScVal(account.contracts.webauthnVerifierId, publicKey);
-        const call = account.addLeadCall(signer, "browser passkey");
-        return createdRuleId(await account.submit(call, leadContext(environment)));
-      },
+      ...(options.enroll
+        ? {
+            enrollLead: async ({ publicKey }: { publicKey: Uint8Array }) => {
+              const signer = passkeySignerScVal(account.contracts.webauthnVerifierId, publicKey);
+              const call = account.addLeadCall(signer, "browser passkey");
+              return createdRuleId(await account.submit(call, leadContext(environment)));
+            },
+          }
+        : {}),
       token,
       pricing: PRICING,
       startLedger: environment.startLedger,
@@ -80,7 +91,9 @@ export async function startServices(
       network,
     });
     consoleToken = teamConsole.consoleToken;
-    servers.push(await listen(teamConsole.app, port.console));
+    // In the fragment, which browsers never send to any server.
+    if (options.enroll) setupUrl = `${consoleUrl}/#setup=${teamConsole.setupCode}`;
+    servers.push(...(await listenOnLocalhost(teamConsole.app, port.console)));
   } catch (error) {
     await Promise.all(servers.map(close));
     throw error;
@@ -89,6 +102,7 @@ export async function startServices(
   return {
     consoleUrl,
     consoleToken,
+    setupUrl,
     gatewayUrl,
     facilitatorUrl,
     stop: async () => {

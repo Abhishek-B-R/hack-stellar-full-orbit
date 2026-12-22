@@ -4,11 +4,18 @@ import { StrKey, type Keypair } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import { tokenBalance, type TokenInfo } from "../stellar/assets.js";
 import { TESTNET, rpcServer, type NetworkConfig } from "../stellar/network.js";
-import { SimulationFailedError, type SubmittedTx } from "../stellar/tx.js";
+import {
+  OutcomeUnknownError,
+  SimulationFailedError,
+  lookUp,
+  type SubmittedTx,
+} from "../stellar/tx.js";
 import { LEAD_RULE_ID, type LeadCall, type StipendAccount } from "../stipend/account.js";
 import { verifyApprovalRequest } from "../stipend/approval-request.js";
+import { STIPEND_ERRORS, parseContractError } from "../stipend/errors.js";
 import type { AgentState, BudgetParams } from "../stipend/types.js";
 import { fromUnits, toUnits } from "../stipend/units.js";
+import { errorMessage } from "../util/errors.js";
 import { HttpError, errorHandler, route } from "../util/http.js";
 import { ApprovalInbox, type ApprovalRequest } from "./inbox.js";
 import { LeadSigning, sameSecret, type LeadPasskey, type SigningChallenge } from "./lead.js";
@@ -52,9 +59,9 @@ export interface ConsoleOptions {
    * Makes a new passkey a lead of the account and returns its context rule.
    * Adding a lead takes the signature of an existing one, which the console
    * does not have, so whoever starts the console decides how that happens.
-   * Left out, the console cannot enroll passkeys. It is called for one passkey
-   * only: enrollment closes once it succeeds, so that a page loaded later
-   * cannot quietly add a second lead.
+   * Left out, the console cannot enroll passkeys. It takes the setup code the
+   * console returns to its operator, and it is called for one passkey only:
+   * enrollment closes once it succeeds.
    */
   readonly enrollLead?: (passkey: Omit<LeadPasskey, "ruleId">) => Promise<number>;
   readonly token: TokenInfo;
@@ -73,6 +80,11 @@ export interface ConsoleOptions {
   readonly latestLedger?: () => Promise<number>;
   /** Runs the lead's signing sessions. Tests supply their own. */
   readonly signing?: Pick<LeadSigning, "register" | "knows" | "begin" | "finish" | "cancel">;
+  /** Finds out what became of a transaction. Defaults to Stellar RPC; tests supply their own. */
+  readonly lookUp?: typeof lookUp;
+  /** Reads the account's balance and payments. Tests supply their own. */
+  readonly balance?: () => Promise<bigint>;
+  readonly payments?: Pick<PaymentFeed, "known" | "refresh">;
 }
 
 export interface VendorView {
@@ -106,6 +118,7 @@ export interface AgentView {
 }
 
 export interface PaymentView {
+  readonly id: string;
   readonly txHash: string;
   readonly at: string;
   readonly payee: VendorView;
@@ -134,18 +147,26 @@ export interface Overview {
   readonly agents: AgentView[];
   readonly requests: RequestView[];
   readonly payments: PaymentView[];
-  /** Whether a new passkey can be made a lead from the console. */
-  readonly canEnroll: boolean;
+  /** Set when the payments could not be brought up to date just now. */
+  readonly paymentsStale: boolean;
+  /** Whether a new passkey can be made a lead from the console, given the setup code. */
+  readonly enrollment: "open" | "running" | "closed";
 }
 
 export interface Console {
   readonly app: Express;
   /**
    * Secret that lead endpoints require in the `x-console-token` header. It
-   * keeps other web pages away from this port. It is no authorization: moving
-   * money or changing budgets always takes a passkey signature on top.
+   * keeps other web pages away from this port. It is no authorization, since any
+   * program on this machine can read it off the page: moving money or changing
+   * budgets always takes a passkey signature on top.
    */
   readonly consoleToken: string;
+  /**
+   * Secret that making a passkey a lead takes. The console never serves it;
+   * whoever started the console has to hand it to the lead.
+   */
+  readonly setupCode: string;
 }
 
 const hexKey = z.string().regex(/^[0-9a-f]{64}$/);
@@ -188,6 +209,7 @@ export type LeadAction = z.infer<typeof actionSchema>;
 
 const beginSchema = z.object({ credentialId: base64url, action: actionSchema });
 const enrollSchema = z.object({
+  setupCode: z.string().max(200),
   credentialId: base64url,
   /** Uncompressed P-256 point, 65 bytes. */
   publicKey: base64url.length(87),
@@ -220,7 +242,17 @@ export function createConsole(options: ConsoleOptions): Console {
   const network = options.network ?? TESTNET;
   const { account, token, feePayer } = options;
   const inbox = new ApprovalInbox(options.inboxFile);
-  const feed = new PaymentFeed(account.contractId, token.contractId, options.startLedger, network);
+  const feed =
+    options.payments ??
+    new PaymentFeed({
+      accountId: account.contractId,
+      policyId: account.contracts.policyId,
+      tokenContractId: token.contractId,
+      startLedger: options.startLedger,
+      network,
+    });
+  const accountBalance =
+    options.balance ?? (() => tokenBalance(token.contractId, account.contractId, network));
   const latestLedger =
     options.latestLedger ?? (async () => (await rpcServer(network).getLatestLedger()).sequence);
   const signing =
@@ -241,6 +273,7 @@ export function createConsole(options: ConsoleOptions): Console {
   // Without a secret, any web page open on this machine could post to this
   // port and pop up passkey prompts. The token goes only to the page served here.
   const consoleToken = randomBytes(24).toString("hex");
+  const setupCode = randomBytes(24).toString("base64url");
   const requireToken = (req: Request): void => {
     if (!sameSecret(req.get("x-console-token") ?? "", consoleToken)) {
       throw new HttpError(403, "missing or wrong console token", "forbidden");
@@ -303,6 +336,7 @@ export function createConsole(options: ConsoleOptions): Console {
     switch (action.type) {
       case "approve": {
         const request = pendingRequest(action.requestId);
+        await requireAgent(request.ruleId);
         return account.approveCall(
           request.ruleId,
           request.payee,
@@ -358,11 +392,53 @@ export function createConsole(options: ConsoleOptions): Console {
         approvalTx: tx.hash,
       });
     }
+    if (action.type === "remove-agent") inbox.closeRule(action.ruleId);
     if (action.type === "add-agent") {
       const agentKey = Buffer.from(StrKey.decodeEd25519PublicKey(action.publicKey)).toString("hex");
       const added = (await account.agents()).find((agent) => agent.key === agentKey);
       if (!added) throw new Error("the new agent is not visible on chain yet");
       await account.prepayAgentStorage(added.ruleId, action.validDays * LEDGERS_PER_DAY, feePayer);
+    }
+  };
+
+  /** Approvals this process is waiting for itself. */
+  const inFlight = new Set<string>();
+
+  /**
+   * Settles approvals whose transaction was sent but whose outcome was never
+   * learned, because RPC was down or the console was stopped. Until then a
+   * request stays closed: approving it again could allow the payment twice.
+   */
+  const reconcile = async (): Promise<void> => {
+    for (const { id, status, approvalTx, approvalTxValidUntil } of inbox.list()) {
+      if (status !== "approving" || inFlight.has(id)) continue;
+      // Without a transaction nothing was ever sent.
+      const found = approvalTx
+        ? await (options.lookUp ?? lookUp)(
+            { hash: approvalTx, validUntil: approvalTxValidUntil ?? 0 },
+            network,
+          ).catch(() => "pending" as const)
+        : "expired";
+      if (found === "pending" || inFlight.has(id) || inbox.get(id)?.status !== status) continue;
+      const approved = found !== "expired" && found.status === "SUCCESS";
+      inbox.update(
+        id,
+        approved
+          ? { status: "approved", decidedAt: new Date().toISOString() }
+          : { status: "pending", approvalTx: undefined, approvalTxValidUntil: undefined },
+      );
+    }
+  };
+
+  /** Requests accepted recently, by signature, until they are too old to be accepted anyway. */
+  const seenRequests = new Map<string, number>();
+  const requireFresh = (signature: string): void => {
+    const now = Date.now();
+    for (const [seen, at] of seenRequests) {
+      if (now - at > 2 * REQUEST_MAX_AGE_SECONDS * 1_000) seenRequests.delete(seen);
+    }
+    if (seenRequests.has(signature)) {
+      throw new HttpError(409, "this request was filed already", "replayed");
     }
   };
 
@@ -389,6 +465,17 @@ export function createConsole(options: ConsoleOptions): Console {
         : new HttpError(403, "the console only answers on localhost", "forbidden_host"),
     );
   });
+  // No other site may show the console in a frame and trick the lead into clicking.
+  app.use((_req, res, next) => {
+    res.set({
+      "Content-Security-Policy": "frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
+    next();
+  });
   app.use(express.json({ limit: "16kb" }));
 
   app.get("/", (_req, res) => {
@@ -401,11 +488,19 @@ export function createConsole(options: ConsoleOptions): Console {
   app.get(
     "/api/overview",
     route(async (_req, res) => {
-      const [ledger, agents, balance, payments] = await Promise.all([
+      const [ledger, agents, balance, paymentsStale] = await Promise.all([
         latestLedger(),
         account.agents(),
-        tokenBalance(token.contractId, account.contractId, network),
-        feed.latest(),
+        accountBalance(),
+        // The lead has to be able to freeze an agent even when the history cannot be read.
+        feed.refresh().then(
+          () => false,
+          (error: unknown) => {
+            console.error("[console] could not read payments:", errorMessage(error));
+            return true;
+          },
+        ),
+        reconcile(),
       ]);
       const labels = new Map(agents.map((agent) => [agent.ruleId, agent.label]));
       const overview: Overview = {
@@ -421,7 +516,8 @@ export function createConsole(options: ConsoleOptions): Console {
         vendors: Object.keys(options.vendors ?? {}).map(vendorView),
         agents: agents.map((agent) => agentView(agent, ledger)),
         requests: inbox.list().map(requestView),
-        payments: payments.map((payment) => ({
+        payments: feed.known().map((payment) => ({
+          id: payment.id,
           txHash: payment.txHash,
           at: payment.at,
           payee: vendorView(payment.payee),
@@ -432,7 +528,8 @@ export function createConsole(options: ConsoleOptions): Console {
               : (labels.get(payment.ruleId) ??
                 (payment.ruleId === LEAD_RULE_ID ? "lead" : `rule ${payment.ruleId}`)),
         })),
-        canEnroll: enrollment === "open",
+        paymentsStale,
+        enrollment,
       };
       res.json(overview);
     }),
@@ -447,6 +544,13 @@ export function createConsole(options: ConsoleOptions): Console {
       if (!body.success) throw new HttpError(400, "malformed passkey", "bad_request");
       if (!options.enrollLead || enrollment !== "open") {
         throw new HttpError(403, "this console does not enroll passkeys", "enrollment_closed");
+      }
+      if (!sameSecret(body.data.setupCode, setupCode)) {
+        throw new HttpError(
+          403,
+          "open the setup link printed in the terminal that runs the console",
+          "wrong_setup_code",
+        );
       }
       const { credentialId } = body.data;
       const publicKey = Buffer.from(body.data.publicKey, "base64url");
@@ -509,20 +613,48 @@ export function createConsole(options: ConsoleOptions): Console {
           signing.cancel(sessionId);
           throw new HttpError(409, "this request has been answered already", "already_decided");
         }
-        inbox.update(action.requestId, { status: "approving" });
       }
+      const requestId = action.type === "approve" ? action.requestId : undefined;
+      const assertion = {
+        authenticatorData: Buffer.from(body.data.authenticatorData, "base64url"),
+        clientDataJson: Buffer.from(body.data.clientDataJson, "base64url"),
+        signature: Buffer.from(body.data.signature, "base64url"),
+      };
       let tx: SubmittedTx;
       try {
+        if (requestId) {
+          inFlight.add(requestId);
+          inbox.update(requestId, { status: "approving" });
+        }
         tx = await refusals(() =>
-          signing.finish(sessionId, {
-            authenticatorData: Buffer.from(body.data.authenticatorData, "base64url"),
-            clientDataJson: Buffer.from(body.data.clientDataJson, "base64url"),
-            signature: Buffer.from(body.data.signature, "base64url"),
+          signing.finish(sessionId, assertion, ({ hash, validUntil }) => {
+            // Written down before anything is sent, so that not even a crash loses track of it.
+            if (requestId) {
+              inbox.update(requestId, { approvalTx: hash, approvalTxValidUntil: validUntil });
+            }
           }),
         );
       } catch (error) {
-        if (action.type === "approve") inbox.update(action.requestId, { status: "pending" });
+        if (error instanceof OutcomeUnknownError) {
+          throw new HttpError(
+            502,
+            `Stellar did not say whether transaction ${error.hash} went through. ` +
+              "Look at the current state before you try again.",
+            "outcome_unknown",
+          );
+        }
+        // Certain not to be on chain: open the request again.
+        if (requestId) {
+          signing.cancel(sessionId);
+          inbox.update(requestId, {
+            status: "pending",
+            approvalTx: undefined,
+            approvalTxValidUntil: undefined,
+          });
+        }
         throw error;
+      } finally {
+        if (requestId) inFlight.delete(requestId);
       }
       try {
         await complete(action, tx);
@@ -532,8 +664,10 @@ export function createConsole(options: ConsoleOptions): Console {
         res.json({
           txHash: tx.hash,
           warning:
-            "The action succeeded, but preparing the agent's storage did not. " +
-            "Its first payment may cost too much to settle; remove the agent and add it again.",
+            action.type === "add-agent"
+              ? "The action succeeded, but preparing the agent's storage did not. " +
+                "Its first payment may cost too much to settle; remove the agent and add it again."
+              : "The action succeeded, but the console could not record it. Reload the page.",
         });
         return;
       }
@@ -566,9 +700,10 @@ export function createConsole(options: ConsoleOptions): Console {
       if (!verifyApprovalRequest(request)) {
         throw new HttpError(401, "signature does not match the agent key", "bad_signature");
       }
+      requireFresh(request.signature);
       const agent = (await account.agents()).findLast((entry) => entry.key === request.agentKey);
       if (!agent) throw new HttpError(403, "not an agent of this account", "unknown_agent");
-      if (request.token !== agent.token) {
+      if (request.token !== agent.token || request.token !== token.contractId) {
         throw new HttpError(409, "the agent has no budget in this token", "not_approvable");
       }
 
@@ -603,15 +738,20 @@ export function createConsole(options: ConsoleOptions): Console {
         reason: request.reason,
         deniedBy: quote.denial.reason,
       });
+      seenRequests.set(request.signature, Date.now());
       res.status(201).json(requestView(created));
     }),
   );
 
-  app.get("/api/requests/:id", (req, res) => {
-    const request = inbox.get(String(req.params.id));
-    if (!request) throw new HttpError(404, "unknown approval request", "not_found");
-    res.json(requestView(request));
-  });
+  app.get(
+    "/api/requests/:id",
+    route(async (req, res) => {
+      await reconcile();
+      const request = inbox.get(String(req.params.id));
+      if (!request) throw new HttpError(404, "unknown approval request", "not_found");
+      res.json(requestView(request));
+    }),
+  );
 
   // Turning a request down changes nothing on chain, so it needs no passkey.
   app.post("/api/requests/:id/deny", (req, res) => {
@@ -625,7 +765,7 @@ export function createConsole(options: ConsoleOptions): Console {
   });
 
   app.use(errorHandler("console"));
-  return { app, consoleToken };
+  return { app, consoleToken, setupCode };
 }
 
 /** Turns a refusal by the contracts into an answer the lead can read. */
@@ -635,9 +775,12 @@ async function refusals<T>(task: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (!(error instanceof SimulationFailedError)) throw error;
     console.error("[console] the account refused a lead action:", error.message);
+    const code = parseContractError(error.detail);
     throw new HttpError(
       422,
-      "the team account refused this action; the passkey may no longer be a lead",
+      code === undefined
+        ? "the team account refused this action; the passkey may no longer be a lead"
+        : `the budget policy refused this action: ${STIPEND_ERRORS[code].message}`,
       "refused",
     );
   }
