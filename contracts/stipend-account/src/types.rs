@@ -43,9 +43,12 @@ pub struct Usage {
     pub period_start: u32,
     /// Spent under the policy in the current period.
     pub period_spent: i128,
-    /// Spent in total, including approved one-off payments.
+    /// Spent under the policy in total. Compared against `total_limit`.
     pub total_spent: i128,
-    /// Number of payments made.
+    /// Spent through one-time approvals. Tracked for the record only: the
+    /// owner agreed to each of these payments, so they use up no budget.
+    pub approved_spent: i128,
+    /// Number of payments made, of either kind.
     pub payments: u32,
 }
 

@@ -153,6 +153,7 @@ impl StipendAccount {
                         period_start: e.ledger().sequence(),
                         period_spent: 0,
                         total_spent: 0,
+                        approved_spent: 0,
                         payments: 0,
                     },
                     approvals: Vec::new(&e),
