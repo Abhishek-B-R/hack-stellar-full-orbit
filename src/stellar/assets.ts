@@ -21,8 +21,6 @@ export interface TokenInfo {
   readonly code: string;
   readonly issuer: string;
   readonly contractId: string;
-  /** False when the token is a stand-in issued by the demo itself. */
-  readonly isCircleUsdc: boolean;
 }
 
 export function tokenInfo(asset: Asset, network: NetworkConfig = TESTNET): TokenInfo {
@@ -32,7 +30,6 @@ export function tokenInfo(asset: Asset, network: NetworkConfig = TESTNET): Token
     code: asset.getCode(),
     issuer,
     contractId: asset.contractId(network.passphrase),
-    isCircleUsdc: asset.equals(TESTNET_USDC),
   };
 }
 
@@ -75,56 +72,17 @@ export async function transferToken(
   return tx.hash;
 }
 
-async function contractExists(contractId: string, network: NetworkConfig): Promise<boolean> {
-  const key = xdr.LedgerKey.contractData(
-    new xdr.LedgerKeyContractData({
-      contract: Address.fromString(contractId).toScAddress(),
-      key: xdr.ScVal.scvLedgerKeyContractInstance(),
-      durability: xdr.ContractDataDurability.persistent,
-    }),
-  );
-  const response = await rpcServer(network).getLedgerEntries(key);
-  return response.entries.length > 0;
-}
-
 /**
- * Gives `buyer` a stablecoin balance to run the demo with.
- *
- * The first choice is real Circle testnet USDC bought on the testnet DEX with
- * Friendbot XLM. Should the DEX have no liquidity (for example right after a
- * testnet reset), the demo issues its own stand-in dollar token so that the
- * run still completes; the returned info says which one was used.
+ * Buys Circle testnet USDC for `buyer` on the testnet DEX, paid with Friendbot
+ * XLM. There is no fallback token: without USDC liquidity this throws
+ * `NoLiquidityError`.
  */
-export async function acquireStablecoin(
+export async function acquireUsdc(
   buyer: Keypair,
   amount: string,
   network: NetworkConfig = TESTNET,
 ): Promise<TokenInfo> {
-  try {
-    await addTrustline(buyer, TESTNET_USDC, network);
-    await buyWithXlm(buyer, TESTNET_USDC, amount, network);
-    return tokenInfo(TESTNET_USDC, network);
-  } catch (error) {
-    if (!(error instanceof NoLiquidityError)) throw error;
-  }
-
-  const issuer = Keypair.random();
-  await fundWithFriendbot(issuer.publicKey(), network);
-  const asset = new Asset("USDX", issuer.publicKey());
-  await addTrustline(buyer, asset, network);
-  await submitClassic(
-    issuer,
-    [Operation.payment({ destination: buyer.publicKey(), asset, amount })],
-    network,
-  );
-  const token = tokenInfo(asset, network);
-  if (!(await contractExists(token.contractId, network))) {
-    const op = Operation.createStellarAssetContract({ asset });
-    if (op.body.type !== "invokeHostFunction") throw new Error("unexpected operation type");
-    await invokeHostFunction(op.body.invokeHostFunctionOp.hostFunction, {
-      source: issuer,
-      network,
-    });
-  }
-  return token;
+  await addTrustline(buyer, TESTNET_USDC, network);
+  await buyWithXlm(buyer, TESTNET_USDC, amount, network);
+  return tokenInfo(TESTNET_USDC, network);
 }
