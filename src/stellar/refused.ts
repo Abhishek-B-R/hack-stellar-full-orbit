@@ -14,7 +14,7 @@ import { signAccountEntry, type AccountSigner } from "../stipend/auth.js";
 import { address } from "../stipend/types.js";
 import { invocation } from "./contract.js";
 import { TESTNET, rpcServer, type NetworkConfig } from "./network.js";
-import { SimulationFailedError, inOrder } from "./tx.js";
+import { SimulationFailedError, hashOf, inOrder, submitAndWait } from "./tx.js";
 
 /** A token transfer out of a smart account, authorized by one of its signers. */
 export interface AccountTransfer {
@@ -138,7 +138,6 @@ export function submitRefusedTransfer(
   network: NetworkConfig = TESTNET,
 ): Promise<RefusedTx> {
   return inOrder(feePayer.publicKey(), async () => {
-    const server = rpcServer(network);
     const { build, auth, recorded } = await signedTransfer(transfer, feePayer, network);
 
     const { resources: ownResources } = recorded.transactionData.build();
@@ -194,25 +193,19 @@ export function submitRefusedTransfer(
 
     const tx = build(auth, data);
     tx.sign(feePayer);
-    const sent = await server.sendTransaction(tx);
-    if (sent.status !== "PENDING") {
-      throw new Error(`the network did not accept the transaction (${sent.status})`);
-    }
-    const result = await server.pollTransaction(sent.hash, { attempts: TX_TIMEOUT_SECONDS + 15 });
+    const hash = hashOf(tx);
+    const result = await submitAndWait(tx, network);
     if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      throw new Error(`the account paid an invoice it should have refused (${sent.hash})`);
-    }
-    if (result.status !== rpc.Api.GetTransactionStatus.FAILED) {
-      throw new Error(`the transaction did not reach a ledger (${sent.hash})`);
+      throw new Error(`the account paid an invoice it should have refused (${hash})`);
     }
     const errorCodes = contractErrorCodes(result.diagnosticEventsXdr ?? []);
     if (!errorCodes.includes(expectedError)) {
       throw new UnexpectedOutcomeError(
         `the transfer failed, but not with contract error ${expectedError} ` +
-          `(found: ${errorCodes.join(", ") || "none"}; ${sent.hash})`,
+          `(found: ${errorCodes.join(", ") || "none"}; ${hash})`,
       );
     }
-    return { hash: sent.hash, ledger: result.ledger, errorCode: expectedError };
+    return { hash, ledger: result.ledger, errorCode: expectedError };
   });
 }
 

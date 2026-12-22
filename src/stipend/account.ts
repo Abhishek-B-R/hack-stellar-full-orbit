@@ -36,6 +36,9 @@ export const LEAD_SIGNATURE_LEDGERS = 120;
  */
 const FRAMEWORK_TTL_LEDGERS = 30 * 17_280;
 
+/** `ContextRuleNotFound` of the smart account framework, as simulation reports it. */
+const RULE_NOT_FOUND = "Error(Contract, #3000)";
+
 /** Hex form of an agent keypair's public key, as used throughout the client. */
 export function agentKeyOf(keypair: Keypair): string {
   return Buffer.from(keypair.rawPublicKey()).toString("hex");
@@ -127,7 +130,14 @@ export class StipendAccount {
       "get_context_rule",
       [u32(ruleId)],
       this.network,
-    );
+    ).catch((error: unknown) => {
+      // The lead may remove the rule between the two reads.
+      if (error instanceof SimulationFailedError && error.detail.includes(RULE_NOT_FOUND)) {
+        return undefined;
+      }
+      throw error;
+    });
+    if (!rule) return undefined;
     const key = agentKeyOfRule(rule, this.contracts.ed25519VerifierId);
     return key ? agentFromRaw(rule, key, raw) : undefined;
   }

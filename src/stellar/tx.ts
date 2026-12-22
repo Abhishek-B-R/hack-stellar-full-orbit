@@ -15,10 +15,10 @@ import { TESTNET, rpcServer, type NetworkConfig } from "./network.js";
 const POLL_INTERVAL_MS = 1_000;
 const TX_TIMEOUT_SECONDS = 120;
 /**
- * Outlasts the validity of the transaction. Giving up earlier would leave open
- * whether it still lands, and a caller that then retries could act twice.
+ * How long past a transaction's validity to keep asking what became of it.
+ * Only then is there an answer in every case, unless RPC itself is down.
  */
-const POLL_ATTEMPTS = TX_TIMEOUT_SECONDS + 15;
+const GRACE_SECONDS = 60;
 
 /** Raised when a transaction is rejected or fails on chain. */
 export class TransactionFailedError extends Error {
@@ -28,6 +28,17 @@ export class TransactionFailedError extends Error {
   ) {
     super(message);
     this.name = "TransactionFailedError";
+  }
+}
+
+/**
+ * Raised when a transaction was submitted but RPC could not say what became of
+ * it. It may be on chain. Repeating the action blindly could do it twice.
+ */
+export class OutcomeUnknownError extends Error {
+  constructor(readonly hash: string) {
+    super(`could not find out whether transaction ${hash} went through; check it before retrying`);
+    this.name = "OutcomeUnknownError";
   }
 }
 
@@ -57,39 +68,120 @@ export interface InvokeOptions {
   readonly network?: NetworkConfig;
   /** Signs non source-account authorization entries. Triggers a second, enforcing simulation. */
   readonly signAuth?: AuthSigner;
+  /**
+   * Called right before the transaction is sent, with what it takes to look its
+   * outcome up later. Throwing here stops the submission.
+   */
+  readonly onSubmit?: (submission: Submission) => void;
+}
+
+/** A transaction that is about to be sent, or was. */
+export interface Submission {
+  readonly hash: string;
+  /** Unix time in seconds after which the network no longer accepts it. */
+  readonly validUntil: number;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Submits a signed transaction and waits until it is final. */
+type FinalTransaction =
+  rpc.Api.GetSuccessfulTransactionResponse | rpc.Api.GetFailedTransactionResponse;
+
+/** Hash that identifies a transaction on the network, in hex. */
+export const hashOf = (tx: Transaction | FeeBumpTransaction): string =>
+  Buffer.from(tx.hash()).toString("hex");
+
+export function submissionOf(tx: Transaction | FeeBumpTransaction): Submission {
+  const { timeBounds } = tx instanceof FeeBumpTransaction ? tx.innerTransaction : tx;
+  const validUntil = Number(timeBounds?.maxTime ?? 0);
+  // Without an expiry a lost transaction could still land at any later time.
+  if (validUntil === 0) throw new Error("transactions must carry a time bound");
+  return { hash: hashOf(tx), validUntil };
+}
+
+/**
+ * Looks a submitted transaction up. "pending" means it may still land,
+ * "expired" that it never will.
+ */
+export async function lookUp(
+  { hash, validUntil }: Submission,
+  network: NetworkConfig = TESTNET,
+): Promise<FinalTransaction | "pending" | "expired"> {
+  const result = await rpcServer(network).getTransaction(hash);
+  if (result.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) return result;
+  return Number(result.latestLedgerCloseTime) > validUntil ? "expired" : "pending";
+}
+
+/**
+ * Submits a signed transaction and waits until it is in a ledger, successful
+ * or not.
+ *
+ * An RPC error says nothing about the transaction: the node may have accepted
+ * it before the connection broke. So errors are retried, which is safe because
+ * the network takes the same transaction only once, until the transaction is
+ * found or can no longer land.
+ *
+ * @throws TransactionFailedError when it certainly did not reach a ledger.
+ * @throws OutcomeUnknownError when RPC gave no answer until the end.
+ */
+export async function submitAndWait(
+  tx: Transaction | FeeBumpTransaction,
+  network: NetworkConfig = TESTNET,
+): Promise<FinalTransaction> {
+  const server = rpcServer(network);
+  const submission = submissionOf(tx);
+  const { hash } = submission;
+  const giveUpAt = (submission.validUntil + GRACE_SECONDS) * 1_000;
+
+  let accepted = false;
+  /** Whether an earlier attempt broke off, so that the node may have the transaction already. */
+  let ambiguous = false;
+  do {
+    try {
+      if (!accepted) {
+        const sent = await server.sendTransaction(tx).catch((error: unknown) => {
+          ambiguous = true;
+          throw error;
+        });
+        if (sent.status === "PENDING" || sent.status === "DUPLICATE") accepted = true;
+        // After an attempt that broke off, a refusal can mean that one went through.
+        if (sent.status === "ERROR" && !ambiguous) {
+          const code = sent.errorResult?.result.type ?? "unknown";
+          throw new TransactionFailedError(`transaction rejected (${code})`, hash);
+        }
+      }
+      const found = await lookUp(submission, network);
+      if (found === "expired") {
+        throw new TransactionFailedError("the transaction expired without reaching a ledger", hash);
+      }
+      if (found !== "pending") return found;
+    } catch (error) {
+      if (error instanceof TransactionFailedError) throw error;
+      // Anything else is a failure to ask, not an answer. Ask again.
+    }
+    await sleep(POLL_INTERVAL_MS);
+  } while (Date.now() < giveUpAt);
+  throw new OutcomeUnknownError(hash);
+}
+
+/** Submits a signed transaction and waits until it has succeeded. */
 export async function sendAndConfirm(
   tx: Transaction | FeeBumpTransaction,
   network: NetworkConfig = TESTNET,
 ): Promise<SubmittedTx> {
-  const server = rpcServer(network);
-  const sent = await server.sendTransaction(tx);
-  if (sent.status !== "PENDING") {
-    const code = sent.errorResult?.result.type ?? "unknown";
-    throw new TransactionFailedError(`transaction rejected (${sent.status}: ${code})`, sent.hash);
+  const result = await submitAndWait(tx, network);
+  const hash = hashOf(tx);
+  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+    throw new TransactionFailedError(
+      `transaction failed on chain (${result.resultXdr.result.type})`,
+      hash,
+    );
   }
-  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
-    const result = await server.getTransaction(sent.hash);
-    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      return {
-        hash: sent.hash,
-        returnValue: result.returnValue,
-        feeCharged: BigInt(result.resultXdr.feeCharged.toString()),
-      };
-    }
-    if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new TransactionFailedError(
-        `transaction failed on chain (${result.resultXdr.result.type})`,
-        sent.hash,
-      );
-    }
-    await sleep(POLL_INTERVAL_MS);
-  }
-  throw new TransactionFailedError("timed out waiting for transaction", sent.hash);
+  return {
+    hash,
+    returnValue: result.returnValue,
+    feeCharged: BigInt(result.resultXdr.feeCharged.toString()),
+  };
 }
 
 /** The fee field of a regular transaction is a uint32; larger fees need a fee bump envelope. */
@@ -207,7 +299,13 @@ export async function invokeHostFunction(
       op = Operation.invokeHostFunction({ func, auth: sim.result?.auth ?? [] });
     }
 
-    return sendWithResourceFee(() => buildTx(fresh(), op, network), sim, source, network);
+    return sendWithResourceFee(
+      () => buildTx(fresh(), op, network),
+      sim,
+      source,
+      network,
+      options.onSubmit,
+    );
   });
 }
 
@@ -266,10 +364,12 @@ async function sendWithResourceFee(
   sim: rpc.Api.SimulateTransactionSuccessResponse,
   source: Keypair,
   network: NetworkConfig,
+  onSubmit?: InvokeOptions["onSubmit"],
 ): Promise<SubmittedTx> {
   if (BigInt(sim.minResourceFee) + BigInt(BASE_FEE) <= MAX_PLAIN_FEE) {
     const prepared = rpc.assembleTransaction(build(), sim).build();
     prepared.sign(source);
+    onSubmit?.(submissionOf(prepared));
     return sendAndConfirm(prepared, network);
   }
   // Storage rent on a congested network can push the resource fee past what a
@@ -284,5 +384,6 @@ async function sendWithResourceFee(
     network.passphrase,
   );
   bump.sign(source);
+  onSubmit?.(submissionOf(bump));
   return sendAndConfirm(bump, network);
 }
