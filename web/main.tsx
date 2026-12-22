@@ -26,6 +26,87 @@ const usd = (value: string) =>
 
 const vendorName = (vendor: VendorView) => vendor.name ?? short(vendor.address);
 
+const Icon = (props: { d: string }) => (
+  <svg
+    class="icon"
+    viewBox="0 0 24 24"
+    width="14"
+    height="14"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d={props.d} />
+  </svg>
+);
+const COPY = "M9 9h11v11H9zM5 15V5h10";
+const EXTERNAL = "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6";
+
+/** Copies a full value to the clipboard; the label says so for a moment. */
+function CopyButton(props: { value: string; label: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      class="icon-btn"
+      aria-label={done ? "Copied" : props.label}
+      title={done ? "Copied" : props.label}
+      onClick={() => {
+        navigator.clipboard.writeText(props.value).then(
+          () => {
+            setDone(true);
+            setTimeout(() => setDone(false), 1_500);
+          },
+          () => undefined,
+        );
+      }}
+    >
+      {done ? <Icon d="M5 12l5 5L20 7" /> : <Icon d={COPY} />}
+    </button>
+  );
+}
+
+/** A hash or address cut in the middle, with the full value one click away. */
+function Hash(props: { value: string; href?: string; label: string }) {
+  return (
+    <span class="hash">
+      {props.href ? (
+        <a class="mono" href={props.href} target="_blank" rel="noreferrer" title={props.value}>
+          {short(props.value)}
+          <Icon d={EXTERNAL} />
+        </a>
+      ) : (
+        <span class="mono" title={props.value}>
+          {short(props.value)}
+        </span>
+      )}
+      <CopyButton value={props.value} label={props.label} />
+    </span>
+  );
+}
+
+function Tile(props: {
+  label: string;
+  value: string;
+  unit?: string;
+  note?: string;
+  tone?: string;
+}) {
+  return (
+    <div class={`tile ${props.tone ?? ""}`}>
+      <div class="tile-label">{props.label}</div>
+      <div class="tile-value">
+        {props.value}
+        {props.unit && <span class="unit">{props.unit}</span>}
+      </div>
+      {props.note && <div class="tile-note">{props.note}</div>}
+    </div>
+  );
+}
+
 function duration(seconds: number): string {
   if (seconds <= 0) return "now";
   if (seconds < 90) return `${Math.round(seconds)} s`;
@@ -69,8 +150,8 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
         <h3>{agent.label}</h3>
         <span class={`pill ${status}`}>{status}</span>
       </div>
-      <div class="meta mono" title={agent.key}>
-        key {short(agent.key)}
+      <div class="meta key">
+        key <Hash value={agent.key} label="Copy agent key" />
       </div>
       <Meter
         label={agent.periodDays === 30 ? "Spent this month" : `Spent in ${agent.periodDays} days`}
@@ -237,27 +318,47 @@ function Request(props: {
   act: Act;
 }) {
   const { request, unit } = props;
-  const problem = request.status === "pending" ? deadEnd(props.agent) : undefined;
+  const pending = request.status === "pending";
+  const problem = pending ? deadEnd(props.agent) : undefined;
+  const waiting = pending && props.act.busy;
   return (
-    <div class={`card request ${request.status}`}>
-      <div class="row">
+    <section
+      class={`card request ${request.status}`}
+      aria-label={`Approval request from ${request.agentLabel}`}
+    >
+      <div class="req-head">
         <div class="ask">
-          <b>{request.agentLabel}</b> asks to pay{" "}
-          <b>
-            {request.amount} {unit}
-          </b>{" "}
-          to{" "}
+          <span class="eyebrow">{pending ? "Needs your approval" : "Approval request"}</span>
+          <div class="ask-line">
+            <b>{request.agentLabel}</b> asks to pay
+          </div>
+        </div>
+        <span class={`pill ${request.status}`}>{request.status}</span>
+      </div>
+      <div class="req-amount">
+        {request.amount}
+        <span class="unit">{unit}</span>
+      </div>
+      <dl class="detail">
+        <dt>Payee</dt>
+        <dd>
           {request.payee.name ? (
             <b>{request.payee.name}</b>
           ) : (
             <>
-              <b>an unknown vendor</b> <span class="mono">{request.payee.address}</span>
+              <b>an unknown vendor</b>{" "}
+              <Hash value={request.payee.address} label="Copy payee address" />
             </>
           )}
-        </div>
-        <span class={`pill ${request.status}`}>{request.status}</span>
-      </div>
-      <p>
+        </dd>
+        <dt>Policy rule hit</dt>
+        <dd>
+          <span class="rule mono">{request.deniedBy}</span>
+        </dd>
+        <dt>For</dt>
+        <dd class="mono wrap">{request.resource}</dd>
+      </dl>
+      <p class="reason">
         The agent says: <q>{request.reason}</q>
       </p>
       <p class="meta">
@@ -265,42 +366,54 @@ function Request(props: {
         <span class="mono">{request.resource}</span>, which nobody has checked. An approval covers
         the amount and the vendor above, nothing else.
       </p>
-      {problem && <p class="meta">{problem}</p>}
+      {problem && (
+        <p class="meta warn-text" role="note">
+          {problem}
+        </p>
+      )}
       {request.status === "approved" && request.approvalTx && (
         <p class="meta">
           Approved on chain in{" "}
-          <a
-            class="mono"
+          <Hash
+            value={request.approvalTx}
             href={`${props.explorerUrl}/tx/${request.approvalTx}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {short(request.approvalTx)}
-          </a>
+            label="Copy approval transaction hash"
+          />
         </p>
       )}
-      {request.status === "pending" && (
+      {pending && (
         <div class="actions">
           <button
-            class="primary"
+            class="primary big"
             disabled={!props.act.ready || problem !== undefined}
             onClick={() => props.act.sign({ type: "approve", requestId: request.id })}
           >
-            Approve once
+            {waiting ? (
+              <>
+                <span class="spinner" aria-hidden="true" /> Waiting for your passkey...
+              </>
+            ) : (
+              "Approve once"
+            )}
           </button>
           <button disabled={props.act.busy} onClick={() => props.act.deny(request.id)}>
             Deny
           </button>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
 function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: string }) {
-  if (props.payments.length === 0) return <div class="empty">No payments yet.</div>;
+  if (props.payments.length === 0)
+    return (
+      <div class="empty">
+        No payments yet. Payments by agents appear here with a link to the ledger.
+      </div>
+    );
   return (
-    <div class="card">
+    <div class="card flush">
       <table>
         <thead>
           <tr>
@@ -314,21 +427,20 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
         <tbody>
           {props.payments.map((payment) => (
             <tr key={payment.id}>
-              <td>{new Date(payment.at).toLocaleString()}</td>
-              <td>{payment.paidBy}</td>
-              <td>{vendorName(payment.payee)}</td>
-              <td>
-                <a
-                  class="mono"
+              <td data-label="Time">{new Date(payment.at).toLocaleString()}</td>
+              <td data-label="Agent">{payment.paidBy}</td>
+              <td data-label="Paid to">{vendorName(payment.payee)}</td>
+              <td data-label="Transaction">
+                <Hash
+                  value={payment.txHash}
                   href={`${props.explorerUrl}/tx/${payment.txHash}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {short(payment.txHash)}
-                </a>
+                  label="Copy transaction hash"
+                />
               </td>
-              <td class="num">
-                {payment.amount} {props.unit}
+              <td class="num" data-label="Amount">
+                <span>
+                  <b>{payment.amount}</b> {props.unit}
+                </span>
               </td>
             </tr>
           ))}
@@ -411,9 +523,13 @@ function App() {
     return (
       <div class="shell">
         {offline ? (
-          <div class="banner">{offline}</div>
+          <div class="banner" role="alert">
+            {offline} <span class="meta">Retrying every {REFRESH_MS / 1_000} s.</span>
+          </div>
         ) : (
-          <div class="empty">Loading account from Stellar...</div>
+          <div class="empty loading" role="status">
+            <span class="spinner" aria-hidden="true" /> Loading account from Stellar...
+          </div>
         )}
       </div>
     );
@@ -423,36 +539,79 @@ function App() {
   const open = overview.requests.filter(
     (request) => request.status === "pending" || request.status === "approving",
   );
+  const pendingCount = open.filter((request) => request.status === "pending").length;
+  const spent = overview.agents.reduce((sum, agent) => sum + Number(agent.periodSpentUsd), 0);
+  const limit = overview.agents.reduce((sum, agent) => sum + Number(agent.periodUsd), 0);
   const decided = overview.requests.filter((request) => !open.includes(request)).slice(0, 5);
 
   return (
     <div class="shell">
       <header class="top">
-        <div>
-          <h1>
-            Stipend{" "}
-            <small>
-              {overview.network} · ledger {overview.latestLedger}
-            </small>
-          </h1>
-          <div class="meta">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+            >
+              <circle cx="12" cy="12" r="8" />
+              <path d="M12 4a8 8 0 0 1 8 8" />
+            </svg>
+          </span>
+          <div>
+            <h1>Stipend</h1>
+            <div class="meta">Team expense control for AI agents</div>
+          </div>
+        </div>
+        <div class="chips">
+          <span class="chip net">
+            <i class="dot" /> {overview.network}
+          </span>
+          <span class="chip">ledger {overview.latestLedger}</span>
+          <span class="chip acct">
             Team account{" "}
             <a
               class="mono"
               href={`${overview.explorerUrl}/contract/${account.contractId}`}
               target="_blank"
               rel="noreferrer"
+              title={account.contractId}
             >
-              {account.contractId}
+              {short(account.contractId)}
+              <Icon d={EXTERNAL} />
             </a>
-          </div>
-        </div>
-        <div class="balance">
-          <span class="amount">{account.balance}</span>
-          <span class="unit">{unit}</span>
-          <div class="meta">Circle testnet USDC held by the team account</div>
+            <CopyButton value={account.contractId} label="Copy team account address" />
+          </span>
         </div>
       </header>
+
+      <div class="tiles">
+        <Tile
+          label="Team balance"
+          value={account.balance}
+          unit={unit}
+          note="Circle testnet USDC held by the team account"
+        />
+        <div class="tile budget">
+          <div class="tile-label">Budget used</div>
+          <div class="tile-value">
+            {usd(String(spent))}
+            <span class="unit">of {usd(String(limit))}</span>
+          </div>
+          <Meter label="All agents, this period" spent={String(spent)} limit={String(limit)} />
+        </div>
+        <Tile label="Payments" value={String(overview.payments.length)} note="on the ledger" />
+        <Tile
+          label="Pending approvals"
+          value={String(pendingCount)}
+          note={pendingCount ? "waiting for the lead" : "nothing waiting"}
+          tone={pendingCount ? "alert" : ""}
+        />
+      </div>
 
       {offline && (
         <div class="banner" role="alert">
@@ -465,7 +624,7 @@ function App() {
         </div>
       )}
 
-      <div class="card lead">
+      <div class="lead">
         {passkey ? (
           <span>
             <b>You are a lead.</b> Your passkey signs every change below; the account contract
