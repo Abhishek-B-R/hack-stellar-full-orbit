@@ -5,7 +5,8 @@ const SCALE = 10n ** BigInt(TOKEN_DECIMALS);
 /** Converts a decimal string such as `"0.25"` to token units. Rejects anything it cannot represent exactly. */
 export function toUnits(amount: string): bigint {
   const match = /^(\d+)(?:\.(\d{1,7}))?$/.exec(amount.trim());
-  if (!match) throw new Error(`"${amount}" is not a valid amount with up to ${TOKEN_DECIMALS} decimals`);
+  if (!match)
+    throw new Error(`"${amount}" is not a valid amount with up to ${TOKEN_DECIMALS} decimals`);
   const whole = BigInt(match[1] ?? "0");
   const fraction = BigInt((match[2] ?? "").padEnd(TOKEN_DECIMALS, "0"));
   return whole * SCALE + fraction;

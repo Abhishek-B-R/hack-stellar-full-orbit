@@ -14,7 +14,10 @@ export interface Policy {
 export interface Usage {
   readonly periodStart: number;
   readonly periodSpent: bigint;
+  /** Spent under the policy in total; counts against `totalLimit`. */
   readonly totalSpent: bigint;
+  /** Spent through one-time approvals; counts against no budget. */
+  readonly approvedSpent: bigint;
   readonly payments: number;
 }
 
@@ -82,7 +85,13 @@ export interface RawAgent {
     total_limit: bigint;
     valid_until: number;
   };
-  usage: { period_start: number; period_spent: bigint; total_spent: bigint; payments: number };
+  usage: {
+    period_start: number;
+    period_spent: bigint;
+    total_spent: bigint;
+    approved_spent: bigint;
+    payments: number;
+  };
   approvals: { payee: string; amount: bigint; valid_until: number }[];
 }
 
@@ -104,6 +113,7 @@ export function agentFromRaw(key: string, raw: RawAgent): AgentState {
       periodStart: raw.usage.period_start,
       periodSpent: raw.usage.period_spent,
       totalSpent: raw.usage.total_spent,
+      approvedSpent: raw.usage.approved_spent,
       payments: raw.usage.payments,
     },
     approvals: raw.approvals.map((approval) => ({

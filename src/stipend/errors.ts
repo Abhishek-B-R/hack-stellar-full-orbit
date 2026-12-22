@@ -12,7 +12,10 @@ export const STIPEND_ERRORS = {
   10: { name: "InvalidAmount", message: "amounts must be positive" },
   11: { name: "InvalidPolicy", message: "the policy or approval is malformed" },
   12: { name: "TooManyAgents", message: "the account already holds the maximum number of agents" },
-  13: { name: "TooManyApprovals", message: "the agent already has the maximum number of pending approvals" },
+  13: {
+    name: "TooManyApprovals",
+    message: "the agent already has the maximum number of pending approvals",
+  },
   14: { name: "Overflow", message: "a running total would overflow" },
 } as const;
 

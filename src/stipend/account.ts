@@ -84,7 +84,8 @@ export class StipendAccount {
       ]);
       return { allowed: true, route };
     } catch (error) {
-      const code = error instanceof SimulationFailedError ? parseContractError(error.detail) : undefined;
+      const code =
+        error instanceof SimulationFailedError ? parseContractError(error.detail) : undefined;
       if (code === undefined) throw error;
       return { allowed: false, denial: new PolicyDeniedError(code) };
     }
