@@ -6,14 +6,16 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use soroban_sdk::{
     auth::{Context, ContractContext, ContractExecutable, CreateContractHostFnContext},
     symbol_short,
-    testutils::{Address as _, BytesN as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::Persistent as _, Address as _, BytesN as _, Ledger as _, MockAuth, MockAuthInvoke,
+    },
     token::{StellarAssetClient, TokenClient},
     vec, Address, BytesN, Env, IntoVal, String, Symbol, Val, Vec,
 };
 
 use crate::{
-    Agent, Approval, Error, Policy, Route, Signature, StipendAccount, StipendAccountClient,
-    MAX_AGENTS, MAX_APPROVALS, MAX_PAYEES,
+    Agent, Approval, DataKey, Error, Policy, Route, Signature, StipendAccount,
+    StipendAccountClient, MAX_AGENTS, MAX_APPROVALS, MAX_PAYEES,
 };
 
 const START_LEDGER: u32 = 1_000;
@@ -660,6 +662,32 @@ fn replacing_a_policy_keeps_usage_and_freeze() {
     assert_eq!(agent.usage.total_spent, UNIT / 2);
     assert!(agent.frozen);
     assert_eq!(f.account.agent_keys().len(), 1);
+}
+
+#[test]
+fn key_that_never_expires_is_kept_alive_up_to_the_network_maximum() {
+    let f = Fixture::new();
+    let mut policy = f.policy();
+    policy.valid_until = u32::MAX;
+    f.account
+        .set_agent(&f.key(), &String::from_str(&f.e, "long-lived"), &policy);
+
+    let max_ttl = f.e.storage().max_ttl();
+    let ttl = f.e.as_contract(&f.account.address, || {
+        f.e.storage().persistent().get_ttl(&DataKey::Agent(f.key()))
+    });
+    assert_eq!(ttl, max_ttl);
+    assert_eq!(f.pay(&f.merchant, UNIT / 2), Ok(()));
+}
+
+#[test]
+fn agent_entry_lives_at_least_until_the_key_expires() {
+    let f = Fixture::new();
+    f.register_agent();
+    let ttl = f.e.as_contract(&f.account.address, || {
+        f.e.storage().persistent().get_ttl(&DataKey::Agent(f.key()))
+    });
+    assert!(ttl >= 7 * DAY);
 }
 
 #[test]
