@@ -1,4 +1,14 @@
-import { Address, Asset, Keypair, Operation, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  Asset,
+  Keypair,
+  Operation,
+  nativeToScVal,
+  rpc,
+  StrKey,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
 import {
   NoLiquidityError,
   addTrustline,
@@ -49,6 +59,44 @@ export function tokenBalance(
     [Address.fromString(holder).toScVal()],
     network,
   );
+}
+
+/** Amount in a transfer event: a bare i128, or a map carrying it when the payee is a muxed account. */
+export function transferredAmount(value: xdr.ScVal): bigint | undefined {
+  const native: unknown = scValToNative(value);
+  if (typeof native === "bigint") return native;
+  const { amount } = (typeof native === "object" && native !== null ? native : {}) as {
+    amount?: unknown;
+  };
+  return typeof amount === "bigint" ? amount : undefined;
+}
+
+export interface Transfer {
+  readonly token: string;
+  readonly from: string;
+  readonly to: string;
+  readonly amount: bigint;
+}
+
+/** Whether a transaction succeeded and made exactly this transfer, according to the ledger. */
+export async function transferHappened(
+  txHash: string,
+  transfer: Transfer,
+  network: NetworkConfig = TESTNET,
+): Promise<boolean> {
+  const result = await rpcServer(network).getTransaction(txHash);
+  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) return false;
+  return result.events.contractEventsXdr.flat().some((event) => {
+    if (!event.contractId || event.body.type !== "v0") return false;
+    if (StrKey.encodeContract(event.contractId.value) !== transfer.token) return false;
+    const [name, from, to] = event.body.v0.topics.map((topic): unknown => scValToNative(topic));
+    return (
+      name === "transfer" &&
+      from === transfer.from &&
+      to === transfer.to &&
+      transferredAmount(event.body.v0.data) === transfer.amount
+    );
+  });
 }
 
 /** Transfers tokens out of a classic account through the token contract. */

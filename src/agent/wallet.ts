@@ -2,7 +2,7 @@ import type { Keypair } from "@stellar/stellar-sdk";
 import { x402Client, x402HTTPClient } from "@x402/core/client";
 import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
-import { tokenBalance } from "../stellar/assets.js";
+import { tokenBalance, transferHappened } from "../stellar/assets.js";
 import { TESTNET, rpcServer, type NetworkConfig } from "../stellar/network.js";
 import {
   StipendAccount,
@@ -13,6 +13,7 @@ import {
 import { PolicyDeniedError } from "../stipend/errors.js";
 import { createStipendSigner } from "../stipend/signer.js";
 import type { AgentState, Route } from "../stipend/types.js";
+import { errorMessage } from "../util/errors.js";
 
 /** What a payment was for and where it went. */
 export interface Invoice {
@@ -46,7 +47,7 @@ export class PaymentDeniedError extends Error {
   }
 }
 
-/** The server asked for a payment this wallet cannot make, or rejected the one it made. */
+/** The server asked for a payment this wallet does not make. Nothing was signed and nothing was spent. */
 export class PaymentFailedError extends Error {
   constructor(message: string) {
     super(message);
@@ -54,11 +55,47 @@ export class PaymentFailedError extends Error {
   }
 }
 
+/**
+ * A signed payment went to the server, but the ledger does not show it. The
+ * server may still settle it until the signature runs out, so this is neither
+ * paid nor unpaid.
+ */
+export interface UnconfirmedPayment extends Invoice {
+  /** What is known about why, partly in the server's words. */
+  readonly detail: string;
+  /** How long the server can still settle the payment, in seconds. */
+  readonly openForSeconds: number;
+}
+
+/** The server gave no answer at all to a request that carried a signed payment. */
+export class PaymentUnconfirmedError extends Error {
+  constructor(readonly payment: UnconfirmedPayment) {
+    super(`the payment was sent, but ${payment.detail}`);
+    this.name = "PaymentUnconfirmedError";
+  }
+}
+
 export interface PaidResponse {
   readonly response: Response;
-  /** Present when the request had to be paid for. */
+  /** Present when the request was paid for, whatever the response says. */
   readonly receipt?: Receipt;
+  /** Present when a payment was sent and its settlement could not be confirmed. */
+  readonly unconfirmed?: UnconfirmedPayment;
 }
+
+export interface FetchOptions {
+  /** What the caller was told the resource costs. A dearer invoice is not paid. */
+  readonly expected?: Pick<Invoice, "token" | "payee" | "amount">;
+}
+
+/**
+ * Longest validity of a payment signature a server may ask for. Until it runs
+ * out the server can settle the payment, whatever it answered.
+ */
+const MAX_PAYMENT_SECONDS = 300;
+/** Both together stay below the 60 seconds an MCP client waits for a tool by default. */
+const INVOICE_TIMEOUT_MS = 10_000;
+const PAID_TIMEOUT_MS = 40_000;
 
 export interface AgentWalletOptions {
   /** Address of the team smart account the agent spends from. */
@@ -119,7 +156,10 @@ export class AgentWallet {
       url: this.network.rpcUrl,
       horizonUrl: this.network.horizonUrl,
     });
-    return new x402HTTPClient(new x402Client().register(this.network.caip2, scheme));
+    // The x402 client refuses anything above one dollar by default. What this
+    // agent may spend is up to its budget and the lead, checked on chain.
+    const client = new x402Client().setSpendControls(false);
+    return new x402HTTPClient(client.register(this.network.caip2, scheme));
   }
 
   /** The ledger the network is on, for reading expiries. */
@@ -134,23 +174,30 @@ export class AgentWallet {
   }
 
   /**
-   * Performs an HTTP request and pays for it if the server answers
-   * `402 Payment Required`.
+   * Performs a GET request and pays for it if the server answers
+   * `402 Payment Required`. Redirects are errors: a payment is meant for the
+   * server that was asked, and no other.
+   *
+   * The server's word is not taken for whether it was paid: `receipt` is only
+   * set for a transfer that is on the ledger.
    *
    * @throws PaymentDeniedError when the account policy refuses the payment.
-   * @throws PaymentFailedError when the invoice cannot be paid from Stellar or the server rejects the payment.
+   * @throws PaymentFailedError when the invoice is not acceptable. Nothing was signed.
+   * @throws PaymentUnconfirmedError when the server did not answer the paid request.
    */
-  async fetch(url: string, init?: RequestInit): Promise<PaidResponse> {
-    const first = await fetch(url, init);
+  async fetch(url: string, options: FetchOptions = {}): Promise<PaidResponse> {
+    const first = await this.request(url, INVOICE_TIMEOUT_MS);
     if (first.status !== 402) return { response: first };
 
-    const paymentRequired = await this.readPaymentRequired(first);
-    const requirements = this.selectRequirements(paymentRequired);
+    const paymentRequired = this.readPaymentRequired(first);
+    const state = await this.state();
+    const requirements = this.selectRequirements(paymentRequired, state.token);
     const invoice = toInvoice(url, paymentRequired, requirements);
+    if (options.expected) requireExpected(invoice, options.expected);
 
     const quote = await this.quote(invoice);
     if (!quote.allowed) throw new PaymentDeniedError(invoice, quote.denial);
-    const http = this.httpClient((await this.state()).ruleId);
+    const http = this.httpClient(state.ruleId);
 
     let headers: Record<string, string>;
     try {
@@ -167,40 +214,80 @@ export class AgentWallet {
       throw error;
     }
 
-    const paid = await fetch(url, {
-      ...init,
-      headers: { ...headersToRecord(init?.headers), ...headers },
+    // From here on the server holds a payment it can settle.
+    const unconfirmed = (detail: string): UnconfirmedPayment => ({
+      ...invoice,
+      detail,
+      openForSeconds: requirements.maxTimeoutSeconds,
     });
-    if (paid.status === 402) {
-      const reason = await this.readPaymentRequired(paid).then(
-        (body) => body.error ?? "no reason given",
-        () => "no reason given",
-      );
-      throw new PaymentFailedError(`the server rejected the payment: ${reason}`);
+    let paid: Response;
+    try {
+      paid = await this.request(url, PAID_TIMEOUT_MS, headers);
+    } catch (error) {
+      throw new PaymentUnconfirmedError(unconfirmed(`no answer came back: ${errorMessage(error)}`));
     }
-    if (!paid.ok) return { response: paid };
-
-    const settlement = http.getPaymentSettleResponse((name) => paid.headers.get(name));
-    if (!settlement.success || !settlement.transaction) {
-      throw new PaymentFailedError(
-        `the payment was not settled: ${settlement.errorReason ?? "unknown reason"}`,
-      );
+    const settlement = await this.confirm(http, paid, invoice);
+    if ("problem" in settlement) {
+      return { response: paid, unconfirmed: unconfirmed(settlement.problem) };
     }
     return {
       response: paid,
-      receipt: { ...invoice, txHash: settlement.transaction, route: quote.route, usd: quote.usd },
+      receipt: { ...invoice, txHash: settlement.txHash, route: quote.route, usd: quote.usd },
     };
+  }
+
+  /** Checks the settlement a response claims against the ledger. */
+  private async confirm(
+    http: x402HTTPClient,
+    paid: Response,
+    invoice: Invoice,
+  ): Promise<{ txHash: string } | { problem: string }> {
+    let settlement;
+    try {
+      settlement = http.getPaymentSettleResponse((name) => paid.headers.get(name));
+    } catch {
+      return { problem: `the server answered ${paid.status} without saying whether it settled it` };
+    }
+    const { transaction, errorReason } = settlement;
+    if (!/^[0-9a-f]{64}$/i.test(transaction ?? "")) {
+      return {
+        problem: `the server says it did not settle it: ${errorReason ?? "no reason given"}`,
+      };
+    }
+    try {
+      const transfer = {
+        token: invoice.token,
+        from: this.account.contractId,
+        to: invoice.payee,
+        amount: invoice.amount,
+      };
+      if (await transferHappened(transaction, transfer, this.network)) {
+        return { txHash: transaction };
+      }
+    } catch (error) {
+      return { problem: `transaction ${transaction} could not be checked: ${errorMessage(error)}` };
+    }
+    return { problem: `the ledger shows no such payment in transaction ${transaction}` };
   }
 
   /**
    * Fetches the invoice a URL would charge, without paying it. Returns
    * undefined when the resource is free.
    */
-  async invoiceFor(url: string, init?: RequestInit): Promise<Invoice | undefined> {
-    const response = await fetch(url, init);
+  async invoiceFor(url: string, options: FetchOptions = {}): Promise<Invoice | undefined> {
+    const response = await this.request(url, INVOICE_TIMEOUT_MS);
+    // Only the headers matter here; do not leave the body hanging.
+    await response.body?.cancel();
     if (response.status !== 402) return undefined;
-    const paymentRequired = await this.readPaymentRequired(response);
-    return toInvoice(url, paymentRequired, this.selectRequirements(paymentRequired));
+    const paymentRequired = this.readPaymentRequired(response);
+    const { token } = await this.state();
+    const invoice = toInvoice(
+      url,
+      paymentRequired,
+      this.selectRequirements(paymentRequired, token),
+    );
+    if (options.expected) requireExpected(invoice, options.expected);
+    return invoice;
   }
 
   /** Asks the policy contract whether an invoice would be paid, without paying. */
@@ -213,31 +300,63 @@ export class AgentWallet {
     return this.account.quote(state.ruleId, invoice.payee, invoice.amount);
   }
 
-  private async readPaymentRequired(response: Response): Promise<PaymentRequired> {
-    const body: unknown = await response
-      .clone()
-      .json()
-      .catch(() => undefined);
+  private request(
+    url: string,
+    timeoutMs: number,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
+    // The signal also covers reading the body, so a trickling server cannot hold the agent.
+    return fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+  }
+
+  /** Reads the invoice from the response header, where x402 version 2 puts it. */
+  private readPaymentRequired(response: Response): PaymentRequired {
     try {
-      return new x402HTTPClient(new x402Client()).getPaymentRequiredResponse(
-        (name) => response.headers.get(name),
-        body,
+      return new x402HTTPClient(new x402Client()).getPaymentRequiredResponse((name) =>
+        response.headers.get(name),
       );
     } catch {
       throw new PaymentFailedError("the server answered 402 without a readable x402 invoice");
     }
   }
 
-  private selectRequirements(paymentRequired: PaymentRequired): PaymentRequirements {
-    const match = paymentRequired.accepts.find(
+  /** Picks the payment option this wallet can use, in the agent's own token if there is one. */
+  private selectRequirements(paymentRequired: PaymentRequired, token: string): PaymentRequirements {
+    const options = paymentRequired.accepts.filter(
       (option) => option.scheme === "exact" && option.network === this.network.caip2,
     );
+    const match = options.find((option) => option.asset === token) ?? options[0];
     if (!match) {
       throw new PaymentFailedError(
         `the server does not accept x402 exact payments on ${this.network.caip2}`,
       );
     }
+    if (!/^[1-9]\d{0,37}$/.test(match.amount)) {
+      throw new PaymentFailedError("the server's invoice has no valid amount");
+    }
+    const { maxTimeoutSeconds: seconds } = match;
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_PAYMENT_SECONDS) {
+      throw new PaymentFailedError(
+        `the server wants a payment it can settle for ${seconds} seconds; the limit is ${MAX_PAYMENT_SECONDS}`,
+      );
+    }
     return match;
+  }
+}
+
+/** Refuses an invoice that asks for something else than what was advertised. */
+function requireExpected(
+  invoice: Invoice,
+  expected: Pick<Invoice, "token" | "payee" | "amount">,
+): void {
+  if (
+    invoice.token !== expected.token ||
+    invoice.payee !== expected.payee ||
+    invoice.amount > expected.amount
+  ) {
+    throw new PaymentFailedError(
+      "the invoice does not match the advertised price, token or seller; nothing was paid",
+    );
   }
 }
 
@@ -247,7 +366,8 @@ function toInvoice(
   requirements: PaymentRequirements,
 ): Invoice {
   return {
-    resource: paymentRequired.resource?.url ?? url,
+    // The address that was asked, not the one the server claims.
+    resource: url,
     ...(paymentRequired.resource?.description
       ? { description: paymentRequired.resource.description }
       : {}),
@@ -255,9 +375,4 @@ function toInvoice(
     payee: requirements.payTo,
     amount: BigInt(requirements.amount),
   };
-}
-
-function headersToRecord(headers: RequestInit["headers"]): Record<string, string> {
-  if (!headers) return {};
-  return Object.fromEntries(new Headers(headers).entries());
 }
