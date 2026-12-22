@@ -32,7 +32,10 @@ const symbol = z
 const accountAddress = z
   .string()
   .trim()
-  .refine((value) => StrKey.isValidEd25519PublicKey(value), "expected a Stellar account address (G...)");
+  .refine(
+    (value) => StrKey.isValidEd25519PublicKey(value),
+    "expected a Stellar account address (G...)",
+  );
 
 function tool<Input>(definition: PaidTool<Input>): PaidTool {
   return definition as PaidTool;
@@ -42,7 +45,8 @@ async function orNotFound<T>(lookup: Promise<T>): Promise<T> {
   try {
     return await lookup;
   } catch (error) {
-    if (error instanceof UnknownSymbolError) throw new HttpError(404, error.message, "unknown_symbol");
+    if (error instanceof UnknownSymbolError)
+      throw new HttpError(404, error.message, "unknown_symbol");
     throw error;
   }
 }
@@ -140,7 +144,10 @@ export function createTools(network: NetworkConfig): PaidTool[] {
       path: "/partners/ledger-lens/asset-report",
       price: "0.01",
       input: z.object({
-        code: z.string().trim().regex(/^[A-Za-z0-9]{1,12}$/, "expected an asset code such as USDC"),
+        code: z
+          .string()
+          .trim()
+          .regex(/^[A-Za-z0-9]{1,12}$/, "expected an asset code such as USDC"),
         issuer: accountAddress,
       }),
       run: ({ code, issuer }) => assetReport(code, issuer, network),

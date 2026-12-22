@@ -27,7 +27,9 @@ export interface FacilitatorOptions {
 }
 
 const requestSchema = z.object({
-  paymentPayload: z.object({ x402Version: z.number(), payload: z.record(z.string(), z.unknown()) }).passthrough(),
+  paymentPayload: z
+    .object({ x402Version: z.number(), payload: z.record(z.string(), z.unknown()) })
+    .passthrough(),
   paymentRequirements: z.object({ scheme: z.string(), network: z.string() }).passthrough(),
 });
 

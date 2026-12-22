@@ -37,14 +37,19 @@ export function readCodeDeployment(): CodeDeployment | undefined {
 }
 
 /** Whether contract code with this hash is live on the ledger. */
-export async function codeIsLive(wasmHash: string, network: NetworkConfig = TESTNET): Promise<boolean> {
+export async function codeIsLive(
+  wasmHash: string,
+  network: NetworkConfig = TESTNET,
+): Promise<boolean> {
   const key = xdr.LedgerKey.contractCode(
     new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, "hex") }),
   );
   const response = await rpcServer(network).getLedgerEntries(key);
   const entry = response.entries[0];
   if (!entry) return false;
-  return entry.liveUntilLedgerSeq === undefined || entry.liveUntilLedgerSeq >= response.latestLedger;
+  return (
+    entry.liveUntilLedgerSeq === undefined || entry.liveUntilLedgerSeq >= response.latestLedger
+  );
 }
 
 /**
