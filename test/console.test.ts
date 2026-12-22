@@ -8,9 +8,13 @@ import { signApprovalRequest } from "../src/stipend/approval-request.js";
 import { PolicyDeniedError } from "../src/stipend/errors.js";
 import type { AgentState } from "../src/stipend/types.js";
 import { close, listen } from "../src/util/http.js";
+import { TESTNET_USDC, tokenInfo } from "../src/stellar/assets.js";
+
+/** Contract address of Circle's testnet USDC: public, not a credential. */
+const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
 
 const ACCOUNT_ID = "CD5FFQNJ25QRGN5PMUUJP6H3MK6P5HZZPR5UKYPRBTIDAZMEBUCQJWOD";
-const TOKEN_ID = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+const TOKEN_ID = USDC_CONTRACT;
 const LEDGER = 1_000;
 const TX_HASH = "ab".repeat(32);
 
