@@ -7,10 +7,17 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { TESTNET, horizonServer, rpcServer, type NetworkConfig } from "./network.js";
-import { TransactionFailedError, inOrder, sendAndConfirm, type SubmittedTx } from "./tx.js";
+import {
+  OutcomeUnknownError,
+  TransactionFailedError,
+  inOrder,
+  sendAndConfirm,
+  type SubmittedTx,
+} from "./tx.js";
 import { errorMessage } from "../util/errors.js";
 
 const FRIENDBOT_ATTEMPTS = 4;
+const BUY_ATTEMPTS = 3;
 const TX_TIMEOUT_SECONDS = 120;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,6 +92,24 @@ export async function buyWithXlm(
   asset: Asset,
   amount: string,
   network: NetworkConfig = TESTNET,
+): Promise<SubmittedTx> {
+  // Testnet order books move and Horizon hiccups; one bad quote must not end a demo.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await buyOnce(buyer, asset, amount, network);
+    } catch (error) {
+      // An unknown outcome may be a purchase that went through: never buy twice.
+      if (attempt >= BUY_ATTEMPTS || error instanceof OutcomeUnknownError) throw error;
+      await sleep(1_000 * attempt);
+    }
+  }
+}
+
+async function buyOnce(
+  buyer: Keypair,
+  asset: Asset,
+  amount: string,
+  network: NetworkConfig,
 ): Promise<SubmittedTx> {
   const paths = await horizonServer(network)
     .strictReceivePaths([Asset.native()], asset, amount)
