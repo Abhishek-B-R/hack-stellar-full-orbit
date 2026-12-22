@@ -39,6 +39,8 @@ const toolArguments = z
   .describe("Arguments for the paid tool, as listed in its inputSchema");
 
 const CATALOG_TIMEOUT_MS = 10_000;
+/** An MCP client waits 60 seconds for a tool by default. Whatever happens has to be told before. */
+const CALL_BUDGET_MS = 55_000;
 /** Far above any real answer; bounds what a broken or hostile API can make us hold. */
 const MAX_BODY_BYTES = 1_000_000;
 
@@ -117,10 +119,10 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
 
   /** Turns expected failures into tool errors the agent can read and act on. */
   const guarded =
-    <Args>(handler: (args: Args) => Promise<ToolResult>) =>
-    async (args: Args): Promise<ToolResult> => {
+    <Args>(handler: (args: Args, call: { signal: AbortSignal }) => Promise<ToolResult>) =>
+    async (args: Args, call: { signal: AbortSignal }): Promise<ToolResult> => {
       try {
-        return await handler(args);
+        return await handler(args, call);
       } catch (error) {
         if (!(error instanceof PaymentFailedError || error instanceof ApprovalRequestError)) {
           // Unexpected: keep the full error for whoever operates the server. stdout is the protocol.
@@ -196,11 +198,14 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
         arguments: toolArguments,
       },
     },
-    guarded(async ({ name, arguments: args }) => {
+    guarded(async ({ name, arguments: args }, { signal }) => {
+      const deadline = Date.now() + CALL_BUDGET_MS;
       const entry = await findTool(name);
       try {
         const { response, receipt, unconfirmed } = await wallet.fetch(urlFor(entry, args), {
           expected: advertised(entry),
+          deadline,
+          signal,
         });
         // A body that cannot be read must not hide what happened to the payment.
         const body = await readJson(response).catch((error: unknown) => ({

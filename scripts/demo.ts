@@ -43,7 +43,9 @@ async function main(): Promise<void> {
     `  ${research.label}   $${DEMO_BUDGET.monthlyUsd} a month, $${DEMO_BUDGET.perCallUsd} per call, pays Orbit Data only`,
   );
 
-  const services = await startServices(environment, { enroll: !flags.exit });
+  const services = await startServices(environment, {
+    enroll: flags.interactive || !flags.exit,
+  });
   console.log(`  team console     ${bold(services.consoleUrl)}`);
   console.log(`  paid API         ${services.gatewayUrl}/v1/catalog`);
   console.log(`  facilitator      ${services.facilitatorUrl}/supported`);
@@ -71,7 +73,7 @@ async function main(): Promise<void> {
   }
   console.log(`\n  The console stays up at ${bold(services.consoleUrl)}. Press Ctrl+C to stop.`);
   if (services.setupUrl) {
-    console.log("  To act as the lead, open this link in one browser and set up a passkey:");
+    console.log("  To act as the lead, open this link and set up a passkey (it works once):");
     console.log(`  ${services.setupUrl}`);
   }
   console.log(`  ${dim(`Agent credentials for your own MCP client are in ${STATE_FILE}.`)}`);

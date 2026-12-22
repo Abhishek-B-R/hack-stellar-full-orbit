@@ -76,17 +76,28 @@ export interface Transfer {
   readonly from: string;
   readonly to: string;
   readonly amount: bigint;
+  /** Nonce of the authorization `from` signed for it. */
+  readonly nonce: bigint;
 }
 
-/** Whether a transaction succeeded and made exactly this transfer, according to the ledger. */
-export async function transferHappened(
+/**
+ * Checks on the ledger whether a transaction made exactly this transfer.
+ *
+ * Token, parties and amount are not enough: an older payment can look the same.
+ * The nonce ties the transaction to one signature, since the network records it
+ * when, and only when, that signature is used.
+ *
+ * @returns "missing" when RPC does not know the transaction, at least not yet.
+ */
+export async function checkTransfer(
   txHash: string,
   transfer: Transfer,
   network: NetworkConfig = TESTNET,
-): Promise<boolean> {
+): Promise<"confirmed" | "different" | "missing"> {
   const result = await rpcServer(network).getTransaction(txHash);
-  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) return false;
-  return result.events.contractEventsXdr.flat().some((event) => {
+  if (result.status === rpc.Api.GetTransactionStatus.NOT_FOUND) return "missing";
+  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) return "different";
+  const moved = result.events.contractEventsXdr.flat().some((event) => {
     if (!event.contractId || event.body.type !== "v0") return false;
     if (StrKey.encodeContract(event.contractId.value) !== transfer.token) return false;
     const [name, from, to] = event.body.v0.topics.map((topic): unknown => scValToNative(topic));
@@ -97,6 +108,28 @@ export async function transferHappened(
       transferredAmount(event.body.v0.data) === transfer.amount
     );
   });
+  return moved && usedNonce(result.resultMetaXdr, transfer) ? "confirmed" : "different";
+}
+
+/** Whether a transaction used up a signature, going by the nonce entries it created. */
+function usedNonce(
+  meta: xdr.TransactionMeta,
+  { from, nonce }: Pick<Transfer, "from" | "nonce">,
+): boolean {
+  if (meta.type !== "v3" && meta.type !== "v4") return false;
+  return meta.value.operations.some(({ changes }) =>
+    changes.some((change) => {
+      if (change.type !== "ledgerEntryCreated") return false;
+      const { data } = change.value;
+      if (data.type !== "contractData") return false;
+      const { contract, key } = data.contractData;
+      return (
+        key.type === "scvLedgerKeyNonce" &&
+        key.nonceKey.nonce === nonce &&
+        Address.fromScAddress(contract).toString() === from
+      );
+    }),
+  );
 }
 
 /** Transfers tokens out of a classic account through the token contract. */

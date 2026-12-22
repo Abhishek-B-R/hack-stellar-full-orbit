@@ -1,7 +1,12 @@
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TESTNET } from "../src/stellar/network.js";
-import { OutcomeUnknownError, TransactionFailedError, submitAndWait } from "../src/stellar/tx.js";
+import {
+  OutcomeUnknownError,
+  TransactionFailedError,
+  lookUp,
+  submitAndWait,
+} from "../src/stellar/tx.js";
 
 const node = { sendTransaction: vi.fn(), getTransaction: vi.fn() };
 vi.mock("../src/stellar/network.js", async (original) => ({
@@ -23,7 +28,11 @@ const transaction = () => {
   return tx;
 };
 const down = () => Promise.reject(new Error("503"));
-const missing = async () => ({ status: "NOT_FOUND", latestLedgerCloseTime: String(now()) });
+const missing = async () => ({
+  status: "NOT_FOUND",
+  latestLedgerCloseTime: String(now()),
+  oldestLedgerCloseTime: "1",
+});
 const landed = async () => ({ status: "SUCCESS" });
 
 beforeEach(() => {
@@ -81,5 +90,23 @@ describe("submitAndWait", () => {
   it("says so when it cannot tell what happened", async () => {
     node.getTransaction.mockImplementation(down);
     expect(await settle()).toBeInstanceOf(OutcomeUnknownError);
+  });
+});
+
+describe("lookUp", () => {
+  it("does not mistake a transaction RPC has forgotten for one that never landed", async () => {
+    const submission = { hash: "ab".repeat(32), validUntil: 1_000 };
+    const times = (oldestLedgerCloseTime: string, latestLedgerCloseTime: string) =>
+      node.getTransaction.mockResolvedValueOnce({
+        status: "NOT_FOUND",
+        oldestLedgerCloseTime,
+        latestLedgerCloseTime,
+      });
+    times("10", "1000");
+    expect(await lookUp(submission)).toBe("pending");
+    times("10", "1001");
+    expect(await lookUp(submission)).toBe("expired");
+    times("1001", "2000");
+    expect(await lookUp(submission)).toBe("forgotten");
   });
 });

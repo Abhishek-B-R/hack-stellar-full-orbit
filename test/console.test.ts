@@ -11,7 +11,12 @@ import { PolicyDeniedError } from "../src/stipend/errors.js";
 import type { AgentState } from "../src/stipend/types.js";
 import { HttpError, close, listen } from "../src/util/http.js";
 import { TESTNET_USDC, tokenInfo } from "../src/stellar/assets.js";
-import { OutcomeUnknownError, SimulationFailedError, type lookUp } from "../src/stellar/tx.js";
+import {
+  OutcomeUnknownError,
+  SimulationFailedError,
+  TransactionFailedError,
+  type lookUp,
+} from "../src/stellar/tx.js";
 
 /** Contract address of Circle's testnet USDC: public, not a credential. */
 const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
@@ -450,6 +455,32 @@ describe("an approval whose outcome is not known", () => {
     expect(await statusOf(id)).toBe("pending");
     expect((await perform({ type: "approve", requestId: id })).status).toBe(200);
     expect(await statusOf(id)).toBe("approved");
+  });
+});
+
+describe("requests and failures at the edges", () => {
+  it("closes an approval too old to look up instead of offering it again", async () => {
+    const id = await fileRequest();
+    signing.submit = () => Promise.reject(new OutcomeUnknownError(RESULT.hash));
+    await perform({ type: "approve", requestId: id });
+    outcome = "forgotten";
+    expect(await statusOf(id)).toBe("denied");
+  });
+
+  it("accepts a reason with whitespace around it, which the agent signed", async () => {
+    const response = await post("/api/requests", signedRequest({ reason: " needed\n" }));
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ reason: "needed" });
+    expect((await post("/api/requests", signedRequest({ reason: " \n" }))).status).toBe(400);
+  });
+
+  it("tells the lead when a transaction certainly changed nothing", async () => {
+    const id = await fileRequest();
+    signing.submit = () => Promise.reject(new TransactionFailedError("expired"));
+    const response = await perform({ type: "approve", requestId: id });
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain("nothing has changed");
+    expect(await statusOf(id)).toBe("pending");
   });
 });
 

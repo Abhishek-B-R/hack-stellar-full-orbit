@@ -170,13 +170,17 @@ export class PaymentFeed {
       at: event.ledgerClosedAt,
       payee: String(scValToNative(payee)),
       amount: amount.toString(),
-      ruleId: await this.ruleOf(event.txHash),
+      ruleId: await this.ruleOf(event.txHash, event.ledger),
     });
   }
 
-  private async ruleOf(txHash: string): Promise<number | undefined> {
+  private async ruleOf(txHash: string, ledger: number): Promise<number | undefined> {
     const tx = await this.server.getTransaction(txHash);
-    if (!("resultMetaXdr" in tx)) return undefined;
+    if (!("resultMetaXdr" in tx)) {
+      // A node that lags behind the one that listed the event. Ask again next time.
+      if (ledger >= tx.oldestLedger) throw new Error(`RPC does not know transaction ${txHash} yet`);
+      return undefined;
+    }
     const { policyId, accountId } = this.options;
     try {
       return chargedRule(tx.resultMetaXdr, policyId, accountId);

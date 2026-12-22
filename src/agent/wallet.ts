@@ -2,7 +2,7 @@ import type { Keypair } from "@stellar/stellar-sdk";
 import { x402Client, x402HTTPClient } from "@x402/core/client";
 import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
-import { tokenBalance, transferHappened } from "../stellar/assets.js";
+import { tokenBalance, checkTransfer } from "../stellar/assets.js";
 import { TESTNET, rpcServer, type NetworkConfig } from "../stellar/network.js";
 import {
   StipendAccount,
@@ -10,6 +10,7 @@ import {
   type Quote,
   type SharedContracts,
 } from "../stipend/account.js";
+import { signedNonce } from "../stipend/auth.js";
 import { PolicyDeniedError } from "../stipend/errors.js";
 import { createStipendSigner } from "../stipend/signer.js";
 import type { AgentState, Route } from "../stipend/types.js";
@@ -86,6 +87,13 @@ export interface PaidResponse {
 export interface FetchOptions {
   /** What the caller was told the resource costs. A dearer invoice is not paid. */
   readonly expected?: Pick<Invoice, "token" | "payee" | "amount">;
+  /**
+   * When the caller stops listening, in Unix milliseconds. No payment is sent
+   * unless there is enough time left to report back on it.
+   */
+  readonly deadline?: number;
+  /** Aborted once the caller has lost interest. After that no payment is sent. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -93,9 +101,17 @@ export interface FetchOptions {
  * out the server can settle the payment, whatever it answered.
  */
 const MAX_PAYMENT_SECONDS = 300;
-/** Both together stay below the 60 seconds an MCP client waits for a tool by default. */
 const INVOICE_TIMEOUT_MS = 10_000;
 const PAID_TIMEOUT_MS = 40_000;
+/** Least time a server gets to settle a payment and answer. Settling takes a ledger or two. */
+const MIN_PAID_MS = 15_000;
+/** Time kept back for looking a settled payment up on the ledger. */
+const CONFIRM_MS = 8_000;
+const CONFIRM_INTERVAL_MS = 1_000;
+/** Slack for the clocks when waiting for a signature to run out. */
+const EXPIRY_MARGIN_MS = 15_000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface AgentWalletOptions {
   /** Address of the team smart account the agent spends from. */
@@ -122,6 +138,12 @@ export class AgentWallet {
   private readonly network: NetworkConfig;
   private readonly agent: Keypair;
   private ruleId: number | undefined;
+  /**
+   * Payments that were sent and not confirmed, by URL, with the time until which
+   * they can still be settled. Paying for the same thing again before that could
+   * mean paying twice.
+   */
+  private readonly unresolved = new Map<string, number>();
 
   constructor(options: AgentWalletOptions) {
     this.network = options.network ?? TESTNET;
@@ -186,6 +208,8 @@ export class AgentWallet {
    * @throws PaymentUnconfirmedError when the server did not answer the paid request.
    */
   async fetch(url: string, options: FetchOptions = {}): Promise<PaidResponse> {
+    const deadline = options.deadline ?? Date.now() + 2 * PAID_TIMEOUT_MS;
+    this.requireResolved(url);
     const first = await this.request(url, INVOICE_TIMEOUT_MS);
     if (first.status !== 402) return { response: first };
 
@@ -200,12 +224,14 @@ export class AgentWallet {
     const http = this.httpClient(state.ruleId);
 
     let headers: Record<string, string>;
+    let nonce: bigint;
     try {
       const payload = await http.createPaymentPayload({
         ...paymentRequired,
         accepts: [requirements],
       });
       headers = http.encodePaymentSignatureHeader(payload);
+      nonce = signedNonce(String(payload.payload.transaction), this.account.contractId);
     } catch (error) {
       // The policy can change between the quote and the signature, for
       // example when the owner freezes the agent. Ask again to learn why.
@@ -214,26 +240,51 @@ export class AgentWallet {
       throw error;
     }
 
+    // The signature is still in this process, so stopping here costs nothing.
+    const available = deadline - Date.now() - CONFIRM_MS;
+    if (options.signal?.aborted || available < MIN_PAID_MS) {
+      throw new PaymentFailedError(
+        "getting ready to pay took too long, so nothing was paid; you can try again",
+      );
+    }
+    // Another call for the same thing may have got here first.
+    this.requireResolved(url);
+
     // From here on the server holds a payment it can settle.
+    const { maxTimeoutSeconds: openForSeconds } = requirements;
+    this.unresolved.set(url, Date.now() + openForSeconds * 1_000 + EXPIRY_MARGIN_MS);
     const unconfirmed = (detail: string): UnconfirmedPayment => ({
       ...invoice,
       detail,
-      openForSeconds: requirements.maxTimeoutSeconds,
+      openForSeconds,
     });
     let paid: Response;
     try {
-      paid = await this.request(url, PAID_TIMEOUT_MS, headers);
+      paid = await this.request(url, Math.min(PAID_TIMEOUT_MS, available), headers);
     } catch (error) {
       throw new PaymentUnconfirmedError(unconfirmed(`no answer came back: ${errorMessage(error)}`));
     }
-    const settlement = await this.confirm(http, paid, invoice);
+    const settlement = await this.confirm(http, paid, invoice, nonce);
     if ("problem" in settlement) {
       return { response: paid, unconfirmed: unconfirmed(settlement.problem) };
     }
+    this.unresolved.delete(url);
     return {
       response: paid,
       receipt: { ...invoice, txHash: settlement.txHash, route: quote.route, usd: quote.usd },
     };
+  }
+
+  /** Refuses to pay for something again while an earlier payment for it is open. */
+  private requireResolved(url: string): void {
+    const now = Date.now();
+    for (const [key, until] of this.unresolved) if (until <= now) this.unresolved.delete(key);
+    const until = this.unresolved.get(url);
+    if (until === undefined) return;
+    throw new PaymentFailedError(
+      "an earlier payment for exactly this call may still go through; nothing was paid now. " +
+        `Try again in ${Math.ceil((until - now) / 1_000)} seconds`,
+    );
   }
 
   /** Checks the settlement a response claims against the ledger. */
@@ -241,6 +292,7 @@ export class AgentWallet {
     http: x402HTTPClient,
     paid: Response,
     invoice: Invoice,
+    nonce: bigint,
   ): Promise<{ txHash: string } | { problem: string }> {
     let settlement;
     try {
@@ -254,20 +306,33 @@ export class AgentWallet {
         problem: `the server says it did not settle it: ${errorReason ?? "no reason given"}`,
       };
     }
-    try {
-      const transfer = {
-        token: invoice.token,
-        from: this.account.contractId,
-        to: invoice.payee,
-        amount: invoice.amount,
-      };
-      if (await transferHappened(transaction, transfer, this.network)) {
-        return { txHash: transaction };
+    const transfer = {
+      token: invoice.token,
+      from: this.account.contractId,
+      to: invoice.payee,
+      amount: invoice.amount,
+      nonce,
+    };
+    const giveUpAt = Date.now() + CONFIRM_MS - CONFIRM_INTERVAL_MS;
+    let problem: string;
+    // The node that answers here can be a ledger behind the one that settled.
+    do {
+      const found = await checkTransfer(transaction, transfer, this.network).catch(
+        (error: unknown) => error,
+      );
+      if (found === "confirmed") return { txHash: transaction };
+      if (found === "different") {
+        return {
+          problem: `transaction ${transaction}, which the server names, is not this payment`,
+        };
       }
-    } catch (error) {
-      return { problem: `transaction ${transaction} could not be checked: ${errorMessage(error)}` };
-    }
-    return { problem: `the ledger shows no such payment in transaction ${transaction}` };
+      problem =
+        found === "missing"
+          ? `transaction ${transaction} is not on the ledger yet`
+          : `transaction ${transaction} could not be checked: ${errorMessage(found)}`;
+      await sleep(CONFIRM_INTERVAL_MS);
+    } while (Date.now() < giveUpAt);
+    return { problem };
   }
 
   /**

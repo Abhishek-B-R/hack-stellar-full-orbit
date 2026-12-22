@@ -101,15 +101,16 @@ export function submissionOf(tx: Transaction | FeeBumpTransaction): Submission {
 
 /**
  * Looks a submitted transaction up. "pending" means it may still land,
- * "expired" that it never will.
+ * "expired" that it never will, and "forgotten" that RPC no longer keeps records from when it could have.
  */
 export async function lookUp(
   { hash, validUntil }: Submission,
   network: NetworkConfig = TESTNET,
-): Promise<FinalTransaction | "pending" | "expired"> {
+): Promise<FinalTransaction | "pending" | "expired" | "forgotten"> {
   const result = await rpcServer(network).getTransaction(hash);
   if (result.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) return result;
-  return Number(result.latestLedgerCloseTime) > validUntil ? "expired" : "pending";
+  if (Number(result.latestLedgerCloseTime) <= validUntil) return "pending";
+  return Number(result.oldestLedgerCloseTime) > validUntil ? "forgotten" : "expired";
 }
 
 /**
@@ -154,7 +155,7 @@ export async function submitAndWait(
       if (found === "expired") {
         throw new TransactionFailedError("the transaction expired without reaching a ledger", hash);
       }
-      if (found !== "pending") return found;
+      if (typeof found === "object") return found;
     } catch (error) {
       if (error instanceof TransactionFailedError) throw error;
       // Anything else is a failure to ask, not an answer. Ask again.

@@ -76,14 +76,18 @@ export async function listenOnLocalhost(app: Express, port: number): Promise<Ser
 
 /** Fails if one of the ports cannot be used, before any slow work depends on it. */
 export async function requireFreePorts(ports: readonly number[]): Promise<void> {
-  for (const port of ports) {
-    await new Promise<void>((resolve, reject) => {
-      const probe = createServer();
-      probe.once("error", (error: NodeJS.ErrnoException) =>
-        reject(error.code === "EADDRINUSE" ? new PortInUseError(port) : error),
+  const probe = (port: number, host: string) =>
+    new Promise<void>((resolve, reject) => {
+      const server = createServer();
+      server.once("error", (error: NodeJS.ErrnoException) =>
+        // Any other error, such as a machine without IPv6, is not about the port.
+        error.code === "EADDRINUSE" ? reject(new PortInUseError(port)) : resolve(),
       );
-      probe.listen(port, "127.0.0.1", () => probe.close(() => resolve()));
+      server.listen(port, host, () => server.close(() => resolve()));
     });
+  for (const port of ports) {
+    await probe(port, "127.0.0.1");
+    await probe(port, "::1");
   }
 }
 

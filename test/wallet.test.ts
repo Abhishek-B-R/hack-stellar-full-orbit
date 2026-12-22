@@ -10,14 +10,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalClient } from "../src/agent/approvals.js";
 import { AgentWallet, PaymentFailedError, PaymentUnconfirmedError } from "../src/agent/wallet.js";
 import { createStipendMcpServer } from "../src/mcp/server.js";
-import { TESTNET_USDC, tokenInfo, transferHappened } from "../src/stellar/assets.js";
+import { TESTNET_USDC, tokenInfo, checkTransfer } from "../src/stellar/assets.js";
 import { TESTNET } from "../src/stellar/network.js";
 import type { AgentState } from "../src/stipend/types.js";
 import { close, listen } from "../src/util/http.js";
 
 vi.mock("../src/stellar/assets.js", async (original) => ({
   ...(await original<object>()),
-  transferHappened: vi.fn(),
+  checkTransfer: vi.fn(),
+}));
+vi.mock("../src/stipend/auth.js", async (original) => ({
+  ...(await original<object>()),
+  signedNonce: () => 7n,
 }));
 // Signing needs the network; what is tested here is what happens around it.
 vi.mock("@x402/stellar/exact/client", () => ({
@@ -66,7 +70,7 @@ beforeEach(async () => {
   path = "/tool";
   invoice = { accepts: [option()] };
   answer = (_req, res) => void res.set("PAYMENT-RESPONSE", settled()).json({ data: 1 });
-  vi.mocked(transferHappened).mockReset().mockResolvedValue(true);
+  vi.mocked(checkTransfer).mockReset().mockResolvedValue("confirmed");
 
   const app = express();
   app.get("/v1/catalog", (_req, res) => {
@@ -110,9 +114,9 @@ describe("AgentWallet.fetch", () => {
     const { receipt, unconfirmed } = await wallet.fetch(`${base}/tool`);
     expect(receipt).toMatchObject({ txHash: HASH, payee: seller, resource: `${base}/tool` });
     expect(unconfirmed).toBeUndefined();
-    expect(transferHappened).toHaveBeenCalledWith(
+    expect(checkTransfer).toHaveBeenCalledWith(
       HASH,
-      { token: TOKEN, from: ACCOUNT, to: seller, amount: 20_000n },
+      { token: TOKEN, from: ACCOUNT, to: seller, amount: 20_000n, nonce: 7n },
       TESTNET,
     );
   });
@@ -125,10 +129,10 @@ describe("AgentWallet.fetch", () => {
   });
 
   it("does not believe a receipt the ledger contradicts", async () => {
-    vi.mocked(transferHappened).mockResolvedValue(false);
+    vi.mocked(checkTransfer).mockResolvedValue("different");
     const { receipt, unconfirmed } = await wallet.fetch(`${base}/tool`);
     expect(receipt).toBeUndefined();
-    expect(unconfirmed?.detail).toContain("the ledger shows no such payment");
+    expect(unconfirmed?.detail).toContain("is not this payment");
   });
 
   it("keeps the answer when the settlement is missing, failed or cannot be checked", async () => {
@@ -140,11 +144,46 @@ describe("AgentWallet.fetch", () => {
 
     const failed = settled({ success: false, transaction: "", errorReason: "no_luck" });
     answer = (_req, res) => void res.status(402).set("PAYMENT-RESPONSE", failed).json({});
-    expect((await wallet.fetch(`${base}/tool`)).unconfirmed?.detail).toContain("no_luck");
+    expect((await wallet.fetch(`${base}/tool?2`)).unconfirmed?.detail).toContain("no_luck");
 
     answer = (_req, res) => void res.set("PAYMENT-RESPONSE", settled()).json({});
-    vi.mocked(transferHappened).mockRejectedValue(new Error("503"));
-    expect((await wallet.fetch(`${base}/tool`)).unconfirmed?.detail).toContain(HASH);
+    vi.mocked(checkTransfer).mockRejectedValue(new Error("503"));
+    expect((await wallet.fetch(`${base}/tool?3`)).unconfirmed?.detail).toContain(HASH);
+  });
+
+  it("looks again when the ledger does not show the payment at once", async () => {
+    vi.mocked(checkTransfer)
+      .mockResolvedValueOnce("missing")
+      .mockRejectedValueOnce(new Error("503"));
+    expect((await wallet.fetch(`${base}/tool`)).receipt?.txHash).toBe(HASH);
+  });
+
+  it("does not pay for the same thing again while a payment is unresolved", async () => {
+    answer = (_req, res) => void res.json({ data: 1 });
+    await wallet.fetch(`${base}/tool`);
+    await expect(wallet.fetch(`${base}/tool`)).rejects.toThrow("earlier payment");
+    expect(received).toBe(1);
+    // Another purchase is another matter, and so is this one after the signature ran out.
+    await wallet.fetch(`${base}/tool?other=1`);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 80_000);
+    await wallet.fetch(`${base}/tool`);
+    expect(received).toBe(3);
+    vi.mocked(Date.now).mockRestore();
+  });
+
+  it("pays once when the same call is made twice at the same time", async () => {
+    const calls = [wallet.fetch(`${base}/tool`), wallet.fetch(`${base}/tool`)];
+    const results = await Promise.allSettled(calls);
+    expect(results.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(received).toBe(1);
+  });
+
+  it("sends no payment when the caller is gone or about to go", async () => {
+    const deadline = Date.now() + 20_000;
+    await expect(wallet.fetch(`${base}/tool`, { deadline })).rejects.toThrow("took too long");
+    const signal = AbortSignal.abort();
+    await expect(wallet.fetch(`${base}/tool`, { signal })).rejects.toThrow("took too long");
+    expect(received).toBe(0);
   });
 
   it("reports a paid request without an answer as unconfirmed, not as failed", async () => {

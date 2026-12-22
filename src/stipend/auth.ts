@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Keypair, authorizeEntry, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, authorizeEntry, xdr } from "@stellar/stellar-sdk";
 import { address, bytes, struct, u32, variant } from "./types.js";
 
 /**
@@ -88,4 +88,29 @@ export function signAccountEntry(
     options.validUntilLedger,
     options.networkPassphrase,
   );
+}
+
+/**
+ * The nonce of the authorization `accountId` signed in a transaction. The
+ * network takes each nonce once, so it tells one payment from any other, also
+ * from an equal one.
+ */
+export function signedNonce(transactionXdr: string, accountId: string): bigint {
+  const envelope = xdr.TransactionEnvelope.fromXdr(transactionXdr, "base64");
+  const operations = envelope.type === "envelopeTypeTx" ? envelope.value.tx.operations : [];
+  for (const { body } of operations) {
+    if (body.type !== "invokeHostFunction") continue;
+    for (const { credentials } of body.invokeHostFunctionOp.auth) {
+      const signed =
+        credentials.type === "sorobanCredentialsAddress"
+          ? credentials.address
+          : credentials.type === "sorobanCredentialsAddressV2"
+            ? credentials.addressV2
+            : undefined;
+      if (signed && Address.fromScAddress(signed.address).toString() === accountId) {
+        return signed.nonce;
+      }
+    }
+  }
+  throw new Error("the transaction carries no authorization by the account");
 }
