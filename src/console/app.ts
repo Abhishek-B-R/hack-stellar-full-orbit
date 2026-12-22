@@ -7,6 +7,7 @@ import { TESTNET, rpcServer, type NetworkConfig } from "../stellar/network.js";
 import {
   OutcomeUnknownError,
   SimulationFailedError,
+  TransactionFailedError,
   lookUp,
   type SubmittedTx,
 } from "../stellar/tx.js";
@@ -228,7 +229,8 @@ const requestSchema = z.object({
   payee: paymentAddress,
   amount: z.string().regex(/^[1-9]\d{0,30}$/),
   resource: z.string().url().max(500),
-  reason: z.string().trim().min(1).max(280),
+  /** Kept as signed; only what is stored gets trimmed. */
+  reason: z.string().max(280).regex(/\S/),
   timestamp: z.number().int(),
   signature: z.string().regex(/^[0-9a-f]{128}$/),
 });
@@ -410,23 +412,38 @@ export function createConsole(options: ConsoleOptions): Console {
    * request stays closed: approving it again could allow the payment twice.
    */
   const reconcile = async (): Promise<void> => {
-    for (const { id, status, approvalTx, approvalTxValidUntil } of inbox.list()) {
-      if (status !== "approving" || inFlight.has(id)) continue;
-      // Without a transaction nothing was ever sent.
-      const found = approvalTx
-        ? await (options.lookUp ?? lookUp)(
-            { hash: approvalTx, validUntil: approvalTxValidUntil ?? 0 },
-            network,
-          ).catch(() => "pending" as const)
-        : "expired";
-      if (found === "pending" || inFlight.has(id) || inbox.get(id)?.status !== status) continue;
-      const approved = found !== "expired" && found.status === "SUCCESS";
-      inbox.update(
-        id,
-        approved
-          ? { status: "approved", decidedAt: new Date().toISOString() }
-          : { status: "pending", approvalTx: undefined, approvalTxValidUntil: undefined },
-      );
+    for (const request of inbox.list()) {
+      if (request.status !== "approving" || inFlight.has(request.id)) continue;
+      try {
+        await settle(request);
+      } catch (error) {
+        // Tried again next time. It must not take the rest of the console down.
+        console.error("[console] cannot settle an approval yet:", errorMessage(error));
+      }
+    }
+  };
+  const settle = async (request: ApprovalRequest): Promise<void> => {
+    const { id, approvalTx, approvalTxValidUntil = 0 } = request;
+    // Without a transaction nothing was ever sent.
+    const found = approvalTx
+      ? await (options.lookUp ?? lookUp)(
+          { hash: approvalTx, validUntil: approvalTxValidUntil },
+          network,
+        )
+      : "expired";
+    if (found === "pending" || inFlight.has(id) || inbox.get(id)?.status !== "approving") return;
+    if (found === "forgotten") {
+      // It may have been granted and used long ago. The agent can ask again, and
+      // the lead then decides on a new request instead of on this one.
+      inbox.update(id, { status: "denied", decidedAt: new Date().toISOString() });
+    } else if (found !== "expired" && found.status === "SUCCESS") {
+      inbox.update(id, { status: "approved", decidedAt: new Date().toISOString() });
+    } else {
+      inbox.update(id, {
+        status: "pending",
+        approvalTx: undefined,
+        approvalTxValidUntil: undefined,
+      });
     }
   };
 
@@ -562,12 +579,14 @@ export function createConsole(options: ConsoleOptions): Console {
       }
       enrollment = "running";
       try {
-        const ruleId = await options.enrollLead({ credentialId, publicKey });
+        const { enrollLead } = options;
+        const ruleId = await refusals(() => enrollLead({ credentialId, publicKey }));
         signing.register({ credentialId, publicKey, ruleId });
         enrollment = "closed";
       } catch (error) {
+        // Also when the outcome is unknown: at worst, one device ends up with two passkeys.
         enrollment = "open";
-        throw error;
+        throw error instanceof OutcomeUnknownError ? outcomeUnknown(error) : error;
       }
       res.status(201).json({ credentialId });
     }),
@@ -636,12 +655,7 @@ export function createConsole(options: ConsoleOptions): Console {
         );
       } catch (error) {
         if (error instanceof OutcomeUnknownError) {
-          throw new HttpError(
-            502,
-            `Stellar did not say whether transaction ${error.hash} went through. ` +
-              "Look at the current state before you try again.",
-            "outcome_unknown",
-          );
+          throw outcomeUnknown(error);
         }
         // Certain not to be on chain: open the request again.
         if (requestId) {
@@ -735,7 +749,7 @@ export function createConsole(options: ConsoleOptions): Console {
         payee: request.payee,
         amount: request.amount,
         resource: request.resource,
-        reason: request.reason,
+        reason: request.reason.trim(),
         deniedBy: quote.denial.reason,
       });
       seenRequests.set(request.signature, Date.now());
@@ -768,11 +782,27 @@ export function createConsole(options: ConsoleOptions): Console {
   return { app, consoleToken, setupCode };
 }
 
+const outcomeUnknown = (error: OutcomeUnknownError) =>
+  new HttpError(
+    502,
+    `Stellar did not say whether transaction ${error.hash} went through. ` +
+      "Look at the current state before you try again.",
+    "outcome_unknown",
+  );
+
 /** Turns a refusal by the contracts into an answer the lead can read. */
 async function refusals<T>(task: () => Promise<T>): Promise<T> {
   try {
     return await task();
   } catch (error) {
+    if (error instanceof TransactionFailedError) {
+      console.error("[console] a lead action did not go through:", error.message);
+      throw new HttpError(
+        502,
+        "Stellar did not carry this action out, so nothing has changed. You can try again.",
+        "not_carried_out",
+      );
+    }
     if (!(error instanceof SimulationFailedError)) throw error;
     console.error("[console] the account refused a lead action:", error.message);
     const code = parseContractError(error.detail);

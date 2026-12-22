@@ -1,9 +1,17 @@
-import { Keypair, scValToNative, xdr } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Keypair,
+  Operation,
+  TransactionBuilder,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { LeadSigning } from "../src/console/lead.js";
 import { invocation } from "../src/stellar/contract.js";
 import { TESTNET } from "../src/stellar/network.js";
 import type { InvokeOptions, SubmittedTx } from "../src/stellar/tx.js";
+import { signedNonce } from "../src/stipend/auth.js";
 import { SoftwarePasskey } from "../src/stipend/passkey.js";
 import { address } from "../src/stipend/types.js";
 
@@ -123,5 +131,19 @@ describe("LeadSigning", () => {
       Array.from({ length: 20 }, () => signing.begin(call, passkey.credentialId)),
     );
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(16);
+  });
+});
+
+describe("signedNonce", () => {
+  it("reads the nonce the account signed, and no other", () => {
+    const tx = new TransactionBuilder(new Account(feePayer.publicKey(), "1"), {
+      fee: "100",
+      networkPassphrase: TESTNET.passphrase,
+    })
+      .addOperation(Operation.invokeHostFunction({ func: call, auth: [authEntry(ACCOUNT)] }))
+      .setTimeout(30)
+      .build();
+    expect(signedNonce(tx.toXDR(), ACCOUNT)).toBe(7n);
+    expect(() => signedNonce(tx.toXDR(), OTHER)).toThrow("no authorization");
   });
 });

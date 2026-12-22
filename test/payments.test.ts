@@ -38,6 +38,7 @@ class FakeRpc {
   events: Event[] = [];
   resultMeta: () => unknown = () => meta;
   failLookups = 0;
+  unknown = false;
 
   readonly server = {
     getEvents: async (request: rpc.Server.GetEventsRequest) => {
@@ -70,6 +71,7 @@ class FakeRpc {
         this.failLookups -= 1;
         throw new Error("503");
       }
+      if (this.unknown) return { status: "NOT_FOUND", oldestLedger: this.oldest };
       return { status: "SUCCESS", resultMetaXdr: this.resultMeta() };
     },
   } as unknown as Server;
@@ -155,6 +157,17 @@ describe("PaymentFeed", () => {
     await expect(feed.refresh()).rejects.toThrow("503");
     await feed.refresh();
     expect(feed.known()).toHaveLength(2);
+  });
+
+  it("asks again when a lagging node does not know the transaction yet", async () => {
+    const rpc = new FakeRpc();
+    rpc.events = [event(10, 0)];
+    rpc.unknown = true;
+    const feed = rpc.feed();
+    await expect(feed.refresh()).rejects.toThrow("yet");
+    rpc.unknown = false;
+    await feed.refresh();
+    expect(feed.known()).toMatchObject([{ ruleId: fixture.ruleId }]);
   });
 
   it("lists a payment it cannot attribute instead of failing", async () => {
