@@ -302,7 +302,7 @@ impl StipendPolicy {
             return Err(Error::InvalidParams);
         }
         budget.oracle_decimals = oracle_decimals;
-        budget.params = params.clone();
+        rules::replace_params(&mut budget, e.ledger().sequence(), params.clone());
         e.storage().persistent().set(&key, &budget);
         let valid_until = read_rule(&e, &smart_account, context_rule_id)?.valid_until;
         keep_alive(
@@ -343,7 +343,7 @@ impl StipendPolicy {
         Ok(())
     }
 
-    /// Lets the agent make one payment of up to `amount` token units to
+    /// Lets the agent make one payment of exactly `amount` token units to
     /// `payee` before ledger `valid_until`, even if the budget would reject
     /// it. The approval is consumed by the first payment that uses it.
     pub fn approve(

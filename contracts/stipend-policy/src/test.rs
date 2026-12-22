@@ -789,11 +789,12 @@ fn approved_payment_leaves_the_budget_available() {
 }
 
 #[test]
-fn approval_does_not_cover_a_larger_amount_or_another_vendor() {
+fn approval_does_not_cover_another_amount_or_vendor() {
     let f = Fixture::new();
     let stranger = Address::generate(&f.e);
     f.approve(&stranger, UNIT, START_LEDGER + 10);
     assert!(!f.pay(&stranger, UNIT + 1));
+    assert!(!f.pay(&stranger, UNIT - 1));
     assert!(!f.pay(&Address::generate(&f.e), UNIT));
     assert!(f.pay(&stranger, UNIT));
 }
@@ -1197,4 +1198,71 @@ fn budget_entry_lives_at_least_until_the_key_expires() {
             .get_ttl(&DataKey::Budget(f.account.address.clone(), forever))
     });
     assert_eq!(ttl, MAX_PREPAID_LEDGERS);
+}
+
+#[test]
+fn a_small_payment_does_not_use_up_a_larger_approval() {
+    let f = Fixture::new();
+    let stranger = Address::generate(&f.e);
+    f.approve(&stranger, 5 * UNIT, START_LEDGER + 10);
+    f.approve(&stranger, UNIT, START_LEDGER + 10);
+    assert!(f.pay(&stranger, UNIT));
+    assert!(f.pay(&stranger, 5 * UNIT));
+
+    // Without a price, a routine payment must not fall back on an approval either.
+    f.approve(&f.vendor, 5 * UNIT, START_LEDGER + 10);
+    f.oracle.set_price(&None);
+    assert!(!f.pay(&f.vendor, 1));
+    assert_eq!(f.budget().approvals.len(), 1);
+}
+
+#[test]
+fn the_period_starts_with_its_first_payment() {
+    let f = Fixture::new();
+    f.advance(100);
+    f.set_price(ORACLE_ONE);
+    assert!(f.pay(&f.vendor, UNIT / 2));
+    assert_eq!(f.budget().usage.period_start, START_LEDGER + 100);
+
+    f.advance(100);
+    f.set_price(ORACLE_ONE);
+    assert!(f.pay(&f.vendor, UNIT / 2));
+    assert_eq!(f.budget().usage.period_start, START_LEDGER + 100);
+}
+
+#[test]
+fn a_shorter_period_does_not_hand_out_a_fresh_budget() {
+    let f = Fixture::new();
+    for _ in 0..4 {
+        assert!(f.pay(&f.vendor, UNIT / 2));
+    }
+    f.advance(1_000);
+    f.set_price(ORACLE_ONE);
+    let mut params = f.params();
+    params.period_ledgers = 1_000;
+    f.policy
+        .set_params(&f.account.address, &f.agent_rule, &params);
+    assert_eq!(f.quote(&f.vendor, 1), Err(Error::OverPeriodLimit));
+
+    f.advance(1_000);
+    f.set_price(ORACLE_ONE);
+    assert!(f.pay(&f.vendor, UNIT / 2));
+}
+
+#[test]
+fn a_longer_period_does_not_bring_old_spending_back() {
+    let f = Fixture::new();
+    let mut params = f.params();
+    params.period_ledgers = 1_000;
+    f.policy
+        .set_params(&f.account.address, &f.agent_rule, &params);
+    for _ in 0..4 {
+        assert!(f.pay(&f.vendor, UNIT / 2));
+    }
+    f.advance(1_000);
+    f.set_price(ORACLE_ONE);
+    f.policy
+        .set_params(&f.account.address, &f.agent_rule, &f.params());
+    assert!(f.pay(&f.vendor, UNIT / 2));
+    assert_eq!(f.budget().usage.period_spent_usd, UNIT / 2);
 }

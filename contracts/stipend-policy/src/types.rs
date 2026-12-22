@@ -58,7 +58,7 @@ pub struct Usage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
     pub payee: Address,
-    /// Largest amount this approval covers, in token units.
+    /// The exact amount this approval covers, in token units.
     pub amount: i128,
     /// Last ledger on which the approval can be used.
     pub valid_until: u32,

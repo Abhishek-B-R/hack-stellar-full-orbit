@@ -4,7 +4,7 @@
 
 use soroban_sdk::Address;
 
-use crate::types::{Budget, Error, Route, MAX_DECIMALS, USD_DECIMALS};
+use crate::types::{Budget, BudgetParams, Error, Route, MAX_DECIMALS, USD_DECIMALS};
 
 /// Decides whether the agent may pay `amount` token units to `payee` on
 /// ledger `now`, and if so records the payment in `budget`.
@@ -37,7 +37,8 @@ pub fn authorize(
         Ok((usd, period_spent)) => {
             let total_spent = add(budget.usage.total_spent_usd, usd)?;
             let payments = next_payment_count(budget)?;
-            if period_elapsed(budget, now) {
+            // The clock starts with the first payment of a period.
+            if period_elapsed(budget, now) || budget.usage.period_spent_usd == 0 {
                 budget.usage.period_start = now;
             }
             budget.usage.period_spent_usd = period_spent;
@@ -94,12 +95,29 @@ fn period_elapsed(budget: &Budget, now: u32) -> bool {
     now.saturating_sub(budget.usage.period_start) >= budget.params.period_ledgers
 }
 
-/// Index of the first live approval that covers the payment.
+/// Changes the parameters of a budget without rewriting what was spent.
+///
+/// A period that is over under the old parameters is closed first, so a longer
+/// one cannot bring its spending back. If the length changes in the middle of
+/// a period, the period starts over with its spending kept, so a shorter one
+/// cannot hand out a fresh budget early.
+pub fn replace_params(budget: &mut Budget, now: u32, params: BudgetParams) {
+    if period_elapsed(budget, now) {
+        budget.usage.period_start = now;
+        budget.usage.period_spent_usd = 0;
+    } else if params.period_ledgers != budget.params.period_ledgers {
+        budget.usage.period_start = now;
+    }
+    budget.params = params;
+}
+
+/// Index of the first live approval for exactly this payment. The amount has to
+/// match: a smaller payment must not use up an approval meant for a larger one.
 fn find_approval(budget: &Budget, now: u32, payee: &Address, amount: i128) -> Option<u32> {
     budget
         .approvals
         .iter()
-        .position(|a| a.payee == *payee && amount <= a.amount && now <= a.valid_until)
+        .position(|a| a.payee == *payee && amount == a.amount && now <= a.valid_until)
         .map(|index| index as u32)
 }
 
