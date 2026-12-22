@@ -53,7 +53,11 @@ export async function deployContract(
 }
 
 /** Builds the host function for a contract call. */
-export function invocation(contractId: string, method: string, args: xdr.ScVal[]): xdr.HostFunction {
+export function invocation(
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[],
+): xdr.HostFunction {
   return xdr.HostFunction.hostFunctionTypeInvokeContract(
     new xdr.InvokeContractArgs({
       contractAddress: Address.fromString(contractId).toScAddress(),
@@ -92,4 +96,3 @@ export async function readContract<T>(
   if (!sim.result) throw new SimulationFailedError(`${method} returned no value`);
   return scValToNative(sim.result.retval) as T;
 }
-

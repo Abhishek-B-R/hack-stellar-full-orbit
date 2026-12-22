@@ -113,15 +113,7 @@ export class AgentWallet {
 
     const paymentRequired = await this.readPaymentRequired(first);
     const requirements = this.selectRequirements(paymentRequired);
-    const invoice: Invoice = {
-      resource: paymentRequired.resource?.url ?? url,
-      ...(paymentRequired.resource?.description
-        ? { description: paymentRequired.resource.description }
-        : {}),
-      token: requirements.asset,
-      payee: requirements.payTo,
-      amount: BigInt(requirements.amount),
-    };
+    const invoice = toInvoice(url, paymentRequired, requirements);
 
     const quote = await this.quote(invoice);
     if (!quote.allowed) throw new PaymentDeniedError(invoice, quote.denial);
@@ -166,6 +158,17 @@ export class AgentWallet {
     };
   }
 
+  /**
+   * Fetches the invoice a URL would charge, without paying it. Returns
+   * undefined when the resource is free.
+   */
+  async invoiceFor(url: string, init?: RequestInit): Promise<Invoice | undefined> {
+    const response = await fetch(url, init);
+    if (response.status !== 402) return undefined;
+    const paymentRequired = await this.readPaymentRequired(response);
+    return toInvoice(url, paymentRequired, this.selectRequirements(paymentRequired));
+  }
+
   /** Asks the account contract whether an invoice would be paid, without paying. */
   quote(invoice: Pick<Invoice, "token" | "payee" | "amount">) {
     return this.account.quote(this.agentKey, invoice.token, invoice.payee, invoice.amount);
@@ -194,6 +197,22 @@ export class AgentWallet {
     }
     return match;
   }
+}
+
+function toInvoice(
+  url: string,
+  paymentRequired: PaymentRequired,
+  requirements: PaymentRequirements,
+): Invoice {
+  return {
+    resource: paymentRequired.resource?.url ?? url,
+    ...(paymentRequired.resource?.description
+      ? { description: paymentRequired.resource.description }
+      : {}),
+    token: requirements.asset,
+    payee: requirements.payTo,
+    amount: BigInt(requirements.amount),
+  };
 }
 
 function headersToRecord(headers: RequestInit["headers"]): Record<string, string> {

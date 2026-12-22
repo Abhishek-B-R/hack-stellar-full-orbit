@@ -22,7 +22,9 @@ export async function fundWithFriendbot(
   let lastError = "unknown error";
   for (let attempt = 1; attempt <= FRIENDBOT_ATTEMPTS; attempt++) {
     try {
-      const response = await fetch(`${network.friendbotUrl}/?addr=${encodeURIComponent(publicKey)}`);
+      const response = await fetch(
+        `${network.friendbotUrl}/?addr=${encodeURIComponent(publicKey)}`,
+      );
       if (response.ok) return;
       const body = await response.text();
       // Friendbot answers 400 when the account already exists, which is fine for us.
@@ -117,7 +119,10 @@ export async function buyWithXlm(
 const STROOPS_PER_XLM = 10_000_000n;
 
 /** Spendable XLM balance of an account, in stroops. */
-export async function xlmBalance(publicKey: string, network: NetworkConfig = TESTNET): Promise<bigint> {
+export async function xlmBalance(
+  publicKey: string,
+  network: NetworkConfig = TESTNET,
+): Promise<bigint> {
   const account = await horizonServer(network).loadAccount(publicKey);
   const native = account.balances.find((balance) => balance.asset_type === "native");
   return native ? BigInt(Math.round(Number(native.balance) * Number(STROOPS_PER_XLM))) : 0n;
