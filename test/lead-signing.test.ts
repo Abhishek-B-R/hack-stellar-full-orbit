@@ -1,7 +1,6 @@
-import { Account, Keypair, Operation, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { Keypair, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { LeadSigning } from "../src/console/lead.js";
-import { authorizingRule } from "../src/console/payments.js";
 import { invocation } from "../src/stellar/contract.js";
 import { TESTNET } from "../src/stellar/network.js";
 import type { InvokeOptions, SubmittedTx } from "../src/stellar/tx.js";
@@ -76,15 +75,10 @@ describe("LeadSigning", () => {
     await expect(signing.finish(sessionId, answer(challenge))).resolves.toEqual(RESULT);
     expect(signed).toHaveLength(1);
 
-    const tx = new TransactionBuilder(new Account(feePayer.publicKey(), "1"), {
-      fee: "100",
-      networkPassphrase: TESTNET.passphrase,
-    })
-      .addOperation(Operation.invokeHostFunction({ func: call, auth: signed }))
-      .setTimeout(30)
-      .build();
-    expect(authorizingRule(tx.toEnvelope(), ACCOUNT)).toBe(5);
-    expect(authorizingRule(tx.toEnvelope(), OTHER)).toBeUndefined();
+    const credentials = signed[0]?.credentials;
+    if (credentials?.type !== "sorobanCredentialsAddress")
+      throw new Error("unexpected credentials");
+    expect(scValToNative(credentials.address.signature)).toMatchObject({ context_rule_ids: [5] });
   });
 
   it("accepts one answer per session", async () => {
@@ -129,19 +123,5 @@ describe("LeadSigning", () => {
       Array.from({ length: 20 }, () => signing.begin(call, passkey.credentialId)),
     );
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(16);
-  });
-});
-
-describe("authorizingRule", () => {
-  it("ignores transactions without a smart account signature", () => {
-    const tx = new TransactionBuilder(new Account(feePayer.publicKey(), "1"), {
-      fee: "100",
-      networkPassphrase: TESTNET.passphrase,
-    })
-      .addOperation(Operation.invokeHostFunction({ func: call, auth: [authEntry(ACCOUNT)] }))
-      .addOperation(Operation.bumpSequence({ bumpTo: "5" }))
-      .setTimeout(30)
-      .build();
-    expect(authorizingRule(tx.toEnvelope(), ACCOUNT)).toBeUndefined();
   });
 });

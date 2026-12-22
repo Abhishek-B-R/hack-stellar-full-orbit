@@ -39,9 +39,16 @@ interface Budget {
   spentThroughApprovals: string;
 }
 
+interface Payment {
+  amount: string;
+  usdCharged: string;
+  authorizedBy: string;
+  transaction: string;
+}
+
 interface Purchase {
   result?: unknown;
-  payment?: { amount: string; usdCharged: string; authorizedBy: string; transaction: string };
+  payment?: Payment | "none" | { status: "unconfirmed"; detail: string };
   paid?: false;
   refusedBy?: string;
   message?: string;
@@ -89,20 +96,25 @@ export async function runScenario(
     return JSON.parse(text) as T;
   };
 
-  const buy = async (name: string, args: Record<string, unknown>): Promise<Purchase> => {
+  const buy = async (
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{ payment?: Payment; refusedBy?: string }> => {
     const shown = Object.keys(args).length ? ` ${JSON.stringify(args)}` : "";
     step(`agent calls ${bold(name)}${dim(shown)}`);
     const purchase = await call<Purchase>("call_paid_tool", { name, arguments: args });
-    if (purchase.payment) {
-      const { amount, authorizedBy, transaction } = purchase.payment;
-      console.log(`    ${green("paid")} ${amount} (${authorizedBy})  ${dim(txUrl(transaction))}`);
-      console.log(`    ${dim(summarize(purchase.result))}`);
-    } else {
-      console.log(
-        `    ${red("refused")} by rule ${bold(purchase.refusedBy ?? "?")}: ${purchase.message}`,
-      );
+    const { payment, refusedBy } = purchase;
+    if (refusedBy) {
+      console.log(`    ${red("refused")} by rule ${bold(refusedBy)}: ${purchase.message}`);
+      return { refusedBy };
     }
-    return purchase;
+    // The MCP server reports a payment only once it has seen it on the ledger.
+    if (!payment || payment === "none") throw new Error(`${name} was not paid for`);
+    if ("status" in payment) throw new Error(payment.detail);
+    const { amount, authorizedBy, transaction } = payment;
+    console.log(`    ${green("paid")} ${amount} (${authorizedBy})  ${dim(txUrl(transaction))}`);
+    console.log(`    ${dim(summarize(purchase.result))}`);
+    return { payment };
   };
   const expectPaid = async (name: string, args: Record<string, unknown>) => {
     const { payment } = await buy(name, args);
@@ -218,7 +230,7 @@ export async function runScenario(
     if (options.interactive) {
       console.log(
         yellow(
-          `\n    Open ${services.consoleUrl}, click "Set up passkey" once, then "Approve once".\n`,
+          `\n    Open ${services.setupUrl ?? services.consoleUrl}\n    Click "Set up passkey" once, then "Approve once".\n`,
         ),
       );
     } else {

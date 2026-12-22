@@ -29,8 +29,12 @@ export async function knownPasskey(accountId: string): Promise<string | undefine
   return registered ? credentialId : undefined;
 }
 
+/** Code from the setup link, if the page was opened through it. */
+export const setupCode = (): string | undefined =>
+  new URLSearchParams(location.hash.slice(1)).get("setup") ?? undefined;
+
 /** Creates a passkey on this device and has it added as a lead of the account. */
-export async function enrollPasskey(accountId: string): Promise<string> {
+export async function enrollPasskey(accountId: string, code: string): Promise<string> {
   const created = await navigator.credentials.create({
     publicKey: {
       rp: { name: "Stipend" },
@@ -52,10 +56,18 @@ export async function enrollPasskey(accountId: string): Promise<string> {
     throw new Error("this authenticator cannot create a P-256 passkey");
   }
   const credentialId = toBase64Url(created.rawId);
-  await api("/api/lead/passkeys", {
-    body: { credentialId, publicKey: toBase64Url(new Uint8Array(spki).slice(-POINT_BYTES)) },
-  });
+  // Remembered before it is sent: should this page be closed while the server
+  // is still at it, the next one finds the passkey and asks whether it counts.
   localStorage.setItem(storageKey(accountId), credentialId);
+  await api("/api/lead/passkeys", {
+    body: {
+      setupCode: code,
+      credentialId,
+      publicKey: toBase64Url(new Uint8Array(spki).slice(-POINT_BYTES)),
+    },
+  });
+  // The code works once. Keep it out of the browser history.
+  history.replaceState(null, "", location.pathname);
   return credentialId;
 }
 

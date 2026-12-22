@@ -11,7 +11,7 @@ import { PolicyDeniedError } from "../src/stipend/errors.js";
 import type { AgentState } from "../src/stipend/types.js";
 import { HttpError, close, listen } from "../src/util/http.js";
 import { TESTNET_USDC, tokenInfo } from "../src/stellar/assets.js";
-import { SimulationFailedError } from "../src/stellar/tx.js";
+import { OutcomeUnknownError, SimulationFailedError, type lookUp } from "../src/stellar/tx.js";
 
 /** Contract address of Circle's testnet USDC: public, not a credential. */
 const USDC_CONTRACT = tokenInfo(TESTNET_USDC).contractId;
@@ -120,8 +120,13 @@ class FakeSigning {
     this.open.add(sessionId);
     return { sessionId, challenge: "AAAA", credentialId };
   }
-  async finish(sessionId: string) {
+  async finish(
+    sessionId: string,
+    _assertion: unknown,
+    onSubmit?: (submission: { hash: string; validUntil: number }) => void,
+  ) {
     this.open.delete(sessionId);
+    onSubmit?.({ hash: RESULT.hash, validUntil: 1 });
     await this.submit();
     this.submitted += 1;
     return RESULT;
@@ -138,12 +143,17 @@ let enroll: () => Promise<number>;
 let server: Server;
 let base: string;
 let consoleToken: string;
+let setupCode: string;
+let outcome: Awaited<ReturnType<typeof lookUp>>;
+let refreshPayments: () => Promise<void>;
 
 beforeEach(async () => {
   account = new FakeAccount();
   signing = new FakeSigning();
   enrolled = [];
   enroll = async () => 9;
+  outcome = "pending";
+  refreshPayments = async () => undefined;
   const created = createConsole({
     account,
     feePayer: Keypair.random(),
@@ -158,8 +168,11 @@ beforeEach(async () => {
     script: "/* ui */",
     latestLedger: async () => LEDGER,
     signing,
+    lookUp: async () => outcome,
+    balance: async () => 15_000_000n,
+    payments: { known: () => [], refresh: () => refreshPayments() },
   });
-  consoleToken = created.consoleToken;
+  ({ consoleToken, setupCode } = created);
   server = await listen(created.app, 0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -285,6 +298,19 @@ describe("approval requests from agents", () => {
     expect((await post("/api/requests", signedRequest({ payee: "nobody" }))).status).toBe(400);
   });
 
+  it("takes a signed request only once, also after it was denied", async () => {
+    const signed = signedRequest();
+    const { id } = (await (await post("/api/requests", signed)).json()) as { id: string };
+    expect((await post(`/api/requests/${id}/deny`, {}, consoleToken)).status).toBe(200);
+    expect((await post("/api/requests", signed)).status).toBe(409);
+  });
+
+  it("closes open requests when their agent is removed", async () => {
+    const id = await fileRequest();
+    expect((await perform({ type: "remove-agent", ruleId: 1 })).status).toBe(200);
+    expect(await statusOf(id)).toBe("denied");
+  });
+
   it("caps the number of open requests per agent", async () => {
     for (let i = 1; i <= 8; i += 1) {
       const response = await post(
@@ -306,7 +332,7 @@ describe("lead actions", () => {
       expect((await begin(freeze, LEAD, token)).status).toBe(403);
       expect((await finish("session-1", token)).status).toBe(403);
       expect((await post(`/api/requests/${id}/deny`, {}, token)).status).toBe(403);
-      const enrollment = { credentialId: "x", publicKey: "BA".padEnd(87, "A") };
+      const enrollment = { setupCode, credentialId: "x", publicKey: "BA".padEnd(87, "A") };
       expect((await post("/api/lead/passkeys", enrollment, token)).status).toBe(403);
     }
     expect(account.calls).toHaveLength(0);
@@ -395,6 +421,38 @@ describe("lead actions", () => {
   });
 });
 
+describe("an approval whose outcome is not known", () => {
+  const lost = async () => {
+    const id = await fileRequest();
+    signing.submit = () => Promise.reject(new OutcomeUnknownError(RESULT.hash));
+    const response = await perform({ type: "approve", requestId: id });
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain(RESULT.hash);
+    signing.submit = async () => undefined;
+    return id;
+  };
+
+  it("cannot be granted a second time while it may be on chain", async () => {
+    const id = await lost();
+    expect(await statusOf(id)).toBe("approving");
+    expect((await perform({ type: "approve", requestId: id })).status).toBe(409);
+  });
+
+  it("counts once it turns out to have gone through", async () => {
+    const id = await lost();
+    outcome = { status: "SUCCESS" } as typeof outcome;
+    expect(await statusOf(id)).toBe("approved");
+  });
+
+  it("can be granted again once it certainly did not", async () => {
+    const id = await lost();
+    outcome = "expired";
+    expect(await statusOf(id)).toBe("pending");
+    expect((await perform({ type: "approve", requestId: id })).status).toBe(200);
+    expect(await statusOf(id)).toBe("approved");
+  });
+});
+
 describe("adding an agent", () => {
   const newcomer = Keypair.random();
   const action = {
@@ -464,8 +522,19 @@ describe("adding an agent", () => {
 describe("enrolling a browser passkey", () => {
   const point = (seed: number) =>
     Buffer.concat([Buffer.from([4]), Buffer.alloc(64, seed)]).toString("base64url");
-  const enrollWith = (credentialId: string, publicKey = point(1)) =>
-    post("/api/lead/passkeys", { credentialId, publicKey }, consoleToken);
+  const enrollWith = (credentialId: string, publicKey = point(1), code = setupCode) =>
+    post("/api/lead/passkeys", { setupCode: code, credentialId, publicKey }, consoleToken);
+
+  it("takes the setup code, which the page never gives away", async () => {
+    const html = await (await fetch(base + "/")).text();
+    const overview = await (await fetch(`${base}/api/overview`)).text();
+    expect(html + overview).not.toContain(setupCode);
+    // All that a program on this machine can learn from the console itself.
+    expect((await enrollWith("intruder", point(2), consoleToken)).status).toBe(403);
+    expect((await enrollWith("intruder", point(2), "")).status).toBe(403);
+    expect(enrolled).toHaveLength(0);
+    expect((await enrollWith("browser")).status).toBe(201);
+  });
 
   it("makes it a lead and then closes enrollment", async () => {
     expect((await enrollWith("browser")).status).toBe(201);
@@ -493,6 +562,36 @@ describe("enrolling a browser passkey", () => {
 });
 
 describe("console pages", () => {
+  it("keeps the overview up when payments cannot be read, so that agents can be frozen", async () => {
+    refreshPayments = () => Promise.reject(new Error("RPC is down"));
+    const response = await fetch(`${base}/api/overview`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      paymentsStale: true,
+      agents: [{ label: "research-agent" }],
+    });
+  });
+
+  it("cannot be shown in a frame", async () => {
+    const { headers } = await fetch(base + "/");
+    expect(headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  it("answers unreadable bodies with a client error", async () => {
+    const headers = { "content-type": "application/json" };
+    const response = await fetch(`${base}/api/requests`, { method: "POST", headers, body: "{no" });
+    expect(response.status).toBe(400);
+  });
+
+  it("explains why the policy refused an action", async () => {
+    const id = await fileRequest();
+    signing.submit = () =>
+      Promise.reject(new SimulationFailedError("HostError: Error(Contract, #10)"));
+    const response = await perform({ type: "approve", requestId: id });
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain("maximum number of pending approvals");
+  });
+
   it("refuses requests addressed to any host but localhost", async () => {
     const { port } = server.address() as AddressInfo;
     const status = await new Promise<number>((resolve, reject) => {

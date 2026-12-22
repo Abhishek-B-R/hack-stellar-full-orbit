@@ -10,6 +10,7 @@
  * README's evidence table with new transactions.
  */
 import { parseArgs } from "node:util";
+import { ports } from "../src/config.js";
 import { evidenceMarkdown, recordInReadme } from "../src/demo/evidence.js";
 import { bold, dim, green, heading, red } from "../src/demo/print.js";
 import { runScenario } from "../src/demo/scenario.js";
@@ -17,6 +18,7 @@ import { consoleOrigin, startServices } from "../src/demo/services.js";
 import { DEMO_BUDGET, STATE_FILE, provision } from "../src/demo/setup.js";
 import { contractUrl, txUrl } from "../src/stellar/network.js";
 import { errorMessage } from "../src/util/errors.js";
+import { requireFreePorts } from "../src/util/http.js";
 
 const { values: flags } = parseArgs({
   options: {
@@ -28,6 +30,7 @@ const { values: flags } = parseArgs({
 
 async function main(): Promise<void> {
   heading("Stipend: expense control for a team's AI agents, on Stellar testnet");
+  await requireFreePorts(Object.values(ports()));
   const environment = await provision(consoleOrigin(), (message) =>
     console.log(`  ${dim(message)}`),
   );
@@ -40,7 +43,7 @@ async function main(): Promise<void> {
     `  ${research.label}   $${DEMO_BUDGET.monthlyUsd} a month, $${DEMO_BUDGET.perCallUsd} per call, pays Orbit Data only`,
   );
 
-  const services = await startServices(environment);
+  const services = await startServices(environment, { enroll: !flags.exit });
   console.log(`  team console     ${bold(services.consoleUrl)}`);
   console.log(`  paid API         ${services.gatewayUrl}/v1/catalog`);
   console.log(`  facilitator      ${services.facilitatorUrl}/supported`);
@@ -67,6 +70,10 @@ async function main(): Promise<void> {
     return;
   }
   console.log(`\n  The console stays up at ${bold(services.consoleUrl)}. Press Ctrl+C to stop.`);
+  if (services.setupUrl) {
+    console.log("  To act as the lead, open this link in one browser and set up a passkey:");
+    console.log(`  ${services.setupUrl}`);
+  }
   console.log(`  ${dim(`Agent credentials for your own MCP client are in ${STATE_FILE}.`)}`);
   const shutdown = () => {
     void services.stop().then(() => process.exit(0));

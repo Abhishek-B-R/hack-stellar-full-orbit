@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Address, type Keypair, type xdr } from "@stellar/stellar-sdk";
 import type { NetworkConfig } from "../stellar/network.js";
-import { invokeHostFunction, type SubmittedTx } from "../stellar/tx.js";
+import { invokeHostFunction, type Submission, type SubmittedTx } from "../stellar/tx.js";
 import { LEAD_SIGNATURE_LEDGERS } from "../stipend/account.js";
 import { signAccountEntry } from "../stipend/auth.js";
 import { encodeAssertion, passkeySignerScVal, type PasskeyAssertion } from "../stipend/passkey.js";
@@ -29,6 +29,7 @@ interface Session {
   readonly answer: (assertion: PasskeyAssertion) => void;
   readonly abandon: (reason: Error) => void;
   readonly done: Promise<SubmittedTx>;
+  onSubmit?: (submission: Submission) => void;
 }
 
 /** How long the lead has to touch the authenticator. */
@@ -86,6 +87,7 @@ export class LeadSigning {
     const done = (this.options.invoke ?? invokeHostFunction)(call, {
       source: feePayer,
       network,
+      onSubmit: (submission) => session.onSubmit?.(submission),
       signAuth: (entries, latestLedger) => {
         const [entry] = entries;
         if (!entry || entries.length !== 1 || signerOf(entry) !== accountId) {
@@ -113,11 +115,8 @@ export class LeadSigning {
       this.options.timeoutMs ?? SESSION_TIMEOUT_MS,
     );
     timer.unref();
-    this.sessions.set(sessionId, {
-      answer: assertion.resolve,
-      abandon: assertion.reject,
-      done,
-    });
+    const session: Session = { answer: assertion.resolve, abandon: assertion.reject, done };
+    this.sessions.set(sessionId, session);
     const forget = () => {
       clearTimeout(timer);
       this.sessions.delete(sessionId);
@@ -136,13 +135,22 @@ export class LeadSigning {
     return { sessionId, challenge: digest.toString("base64url"), credentialId };
   }
 
-  /** Completes a session with the passkey's answer and waits for the transaction. */
-  async finish(sessionId: string, assertion: PasskeyAssertion): Promise<SubmittedTx> {
+  /**
+   * Completes a session with the passkey's answer and waits for the transaction.
+   *
+   * @param onSubmit learns the transaction right before it is sent.
+   */
+  async finish(
+    sessionId: string,
+    assertion: PasskeyAssertion,
+    onSubmit?: (submission: Submission) => void,
+  ): Promise<SubmittedTx> {
     const session = this.sessions.get(sessionId);
     if (!session) {
       throw new HttpError(404, "this passkey prompt has expired; start again", "no_session");
     }
     this.sessions.delete(sessionId);
+    if (onSubmit) session.onSubmit = onSubmit;
     session.answer(assertion);
     return session.done;
   }
