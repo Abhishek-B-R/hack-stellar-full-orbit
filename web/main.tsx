@@ -155,8 +155,9 @@ function Meter(props: { label: string; spent: string; limit: string; detail?: st
   );
 }
 
-function Agent(props: { agent: AgentView; unit: string; act: Act }) {
+function Agent(props: { agent: AgentView; vendors: VendorView[]; unit: string; act: Act }) {
   const { agent, unit, act } = props;
+  const [editing, setEditing] = useState(false);
   const status = agent.frozen ? "frozen" : agent.expired ? "expired" : "active";
   return (
     <div class="card agent">
@@ -209,7 +210,20 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
           </Fragment>
         ))}
       </dl>
+      {editing && (
+        <EditBudget
+          agent={agent}
+          vendors={props.vendors}
+          act={act}
+          onDone={() => setEditing(false)}
+        />
+      )}
       <div class="actions">
+        {!agent.expired && !editing && (
+          <button disabled={!act.ready} onClick={() => setEditing(true)}>
+            Edit budget
+          </button>
+        )}
         {!agent.expired && (
           <button
             class={agent.frozen ? "" : "danger"}
@@ -239,15 +253,99 @@ function Agent(props: { agent: AgentView; unit: string; act: Act }) {
 /** Text of a form field; fields are named after what they hold. */
 const field = (data: FormData, name: string) => String(data.get(name) ?? "").trim();
 
+/** Vendors ticked in a `VendorPicker`, plus any addresses typed in. */
+const pickedVendors = (data: FormData) => [
+  ...data.getAll("vendor").map(String),
+  ...field(data, "others")
+    .split(/[\s,]+/)
+    .filter(Boolean),
+];
+
+/** Known vendors as checkboxes, and a field for any other address. */
+function VendorPicker(props: { vendors: VendorView[]; selected?: VendorView[] }) {
+  const chosen = new Set((props.selected ?? []).map((vendor) => vendor.address));
+  const known = new Set(props.vendors.map((vendor) => vendor.address));
+  const others = (props.selected ?? []).filter((vendor) => !known.has(vendor.address));
+  return (
+    <fieldset class="wide">
+      <legend>Vendors this agent may pay</legend>
+      {props.vendors.map((vendor) => (
+        <label class="check" key={vendor.address}>
+          <input
+            type="checkbox"
+            name="vendor"
+            value={vendor.address}
+            defaultChecked={chosen.has(vendor.address)}
+          />{" "}
+          {vendorName(vendor)}
+        </label>
+      ))}
+      <input
+        name="others"
+        class="mono"
+        aria-label="Other vendor addresses"
+        placeholder="Other addresses, separated by spaces"
+        defaultValue={others.map((vendor) => vendor.address).join(" ")}
+      />
+    </fieldset>
+  );
+}
+
+/**
+ * Changes an agent's limits and vendors. The policy keeps what was already
+ * spent this month, so lowering a limit cannot hand out a fresh budget.
+ */
+function EditBudget(props: {
+  agent: AgentView;
+  vendors: VendorView[];
+  act: Act;
+  onDone: () => void;
+}) {
+  const { agent, act } = props;
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    act.sign(
+      {
+        type: "edit-budget",
+        ruleId: agent.ruleId,
+        monthlyUsd: field(data, "monthlyUsd"),
+        perCallUsd: field(data, "perCallUsd"),
+        payees: pickedVendors(data),
+      },
+      props.onDone,
+    );
+  };
+  return (
+    <form class="add edit" onSubmit={submit} aria-label={`Edit the budget of ${agent.label}`}>
+      <label>
+        Monthly budget, USD
+        <input name="monthlyUsd" required inputMode="decimal" defaultValue={agent.periodUsd} />
+      </label>
+      <label>
+        Per call, USD
+        <input name="perCallUsd" required inputMode="decimal" defaultValue={agent.perCallUsd} />
+      </label>
+      <VendorPicker vendors={props.vendors} selected={agent.payees} />
+      <p class="meta wide">What was spent this month still counts against the new budget.</p>
+      <div class="actions wide">
+        <button class="primary" disabled={!act.ready}>
+          Save with passkey
+        </button>
+        <button type="button" onClick={props.onDone}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function AddAgent(props: { vendors: VendorView[]; act: Act }) {
   const { vendors, act } = props;
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);
-    const others = field(data, "others")
-      .split(/[\s,]+/)
-      .filter(Boolean);
     act.sign(
       {
         type: "add-agent",
@@ -256,7 +354,7 @@ function AddAgent(props: { vendors: VendorView[]; act: Act }) {
         monthlyUsd: field(data, "monthlyUsd"),
         perCallUsd: field(data, "perCallUsd"),
         validDays: Number(field(data, "validDays")),
-        payees: [...data.getAll("vendor").map(String), ...others],
+        payees: pickedVendors(data),
       },
       () => form.reset(),
     );
@@ -292,20 +390,7 @@ function AddAgent(props: { vendors: VendorView[]; act: Act }) {
           Key works for, days
           <input name="validDays" required type="number" min={1} max={90} value={30} />
         </label>
-        <fieldset class="wide">
-          <legend>Vendors this agent may pay</legend>
-          {vendors.map((vendor) => (
-            <label class="check" key={vendor.address}>
-              <input type="checkbox" name="vendor" value={vendor.address} /> {vendorName(vendor)}
-            </label>
-          ))}
-          <input
-            name="others"
-            class="mono"
-            aria-label="Other vendor addresses"
-            placeholder="Other addresses, separated by spaces"
-          />
-        </fieldset>
+        <VendorPicker vendors={vendors} />
         <div class="actions wide">
           <button class="primary" disabled={!act.ready}>
             Create budget
@@ -735,7 +820,13 @@ function App() {
       <h2>Agents</h2>
       <div class="grid">
         {overview.agents.map((agent) => (
-          <Agent key={agent.ruleId} agent={agent} unit={unit} act={act} />
+          <Agent
+            key={agent.ruleId}
+            agent={agent}
+            vendors={overview.vendors}
+            unit={unit}
+            act={act}
+          />
         ))}
       </div>
       {overview.agents.length === 0 && <div class="empty">No agents yet.</div>}

@@ -18,7 +18,12 @@ import type { EvidenceRow } from "./evidence.js";
 import { ScriptedLead } from "./lead.js";
 import { bold, dim, green, heading, red, step, yellow } from "./print.js";
 import type { RunningServices } from "./services.js";
-import type { DemoAgent, DemoEnvironment, PaymentTemplate } from "./setup.js";
+import {
+  DEMO_BUDGET,
+  type DemoAgent,
+  type DemoEnvironment,
+  type PaymentTemplate,
+} from "./setup.js";
 
 export interface ScenarioOptions {
   /** Wait for a person to approve in the console instead of the scripted passkey. */
@@ -29,6 +34,8 @@ const POLL_MS = 2_000;
 const APPROVAL_WAIT_MS = 10 * 60_000;
 /** `UnvalidatedContext` of the OpenZeppelin smart account: the rule is past its expiry. */
 const EXPIRED_RULE_ERROR = 3002;
+/** Monthly budget, in USD, the lead raises the research agent to in step 8. */
+const RAISED_MONTHLY_USD = "1.00";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Budget {
@@ -57,8 +64,8 @@ interface Purchase {
 /**
  * Runs the scripted agent: a plain MCP client that talks to the Stipend MCP
  * server over stdio, exactly as a model-driven agent would. It walks through
- * payments inside the budget, every kind of refusal, a passkey approval and a
- * freeze, and returns the transaction behind each of them.
+ * payments inside the budget, every kind of refusal, a passkey approval, a
+ * freeze and a raised budget, and returns the transaction behind each of them.
  */
 export async function runScenario(
   environment: DemoEnvironment,
@@ -318,7 +325,27 @@ export async function runScenario(
     step("lead unfreezes the agent");
     console.log(`    ${dim(txUrl(await lead.perform({ type: "freeze", ruleId, frozen: false })))}`);
 
-    heading("8. Where the team stands afterwards");
+    heading("8. The lead raises the budget; the brief it refused now fits");
+    step("lead raises the monthly budget to $1.00 with the passkey");
+    const raised = await lead.perform({
+      type: "edit-budget",
+      ruleId,
+      perCallUsd: DEMO_BUDGET.perCallUsd,
+      monthlyUsd: RAISED_MONTHLY_USD,
+      payees: [orbitData.publicKey()],
+    });
+    console.log(`    ${dim(txUrl(raised))}`);
+    record(
+      "Budget raised",
+      `The lead's passkey raises the monthly budget to $${RAISED_MONTHLY_USD}; what was spent still counts`,
+      raised,
+    );
+    const refitted = await expectPaid("market_brief", brief);
+    if (refitted.authorizedBy !== "budget") {
+      throw new Error(`expected the raised budget to pay, not ${refitted.authorizedBy}`);
+    }
+
+    heading("9. Where the team stands afterwards");
     await showBudget();
     return evidence;
   } finally {

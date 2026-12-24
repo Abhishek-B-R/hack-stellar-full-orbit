@@ -651,11 +651,19 @@ th.num {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   margin-top: 16px;
 }
-.add label {
+.add label:not(.check) {
   display: grid;
   gap: 5px;
   font-size: 13px;
   color: var(--muted);
+}
+form.add.edit {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
 .add .wide {
   grid-column: 1 / -1;

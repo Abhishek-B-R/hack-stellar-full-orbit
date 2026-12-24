@@ -32,7 +32,7 @@ async function main(): Promise<void> {
   const startedAt = Date.now();
   heading("Stipend: expense control for a team's AI agents, on Stellar testnet");
   console.log(
-    `  ${dim("A full run takes about three to four minutes. Setup comes first (about a minute), then eight scripted steps.")}`,
+    `  ${dim("A full run takes two to four minutes. Setup comes first (about a minute), then nine scripted steps.")}`,
   );
   await requireFreePorts(Object.values(ports()));
   const environment = await provision(consoleOrigin(), (message) =>

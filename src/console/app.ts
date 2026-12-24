@@ -46,6 +46,7 @@ export type ConsoleAccount = Pick<
   | "addAgentCall"
   | "removeRuleCall"
   | "setFrozenCall"
+  | "setParamsCall"
   | "approveCall"
   | "prepayAgentStorage"
 >;
@@ -198,6 +199,13 @@ const actionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("freeze"), ruleId: z.number().int().min(1), frozen: z.boolean() }),
   z.object({ type: z.literal("remove-agent"), ruleId: z.number().int().min(1) }),
   z.object({
+    type: z.literal("edit-budget"),
+    ruleId: z.number().int().min(1),
+    perCallUsd: usd,
+    monthlyUsd: usd,
+    payees: z.array(paymentAddress).max(16),
+  }),
+  z.object({
     type: z.literal("add-agent"),
     /** The smart account framework allows 20 bytes. */
     label: z
@@ -340,6 +348,20 @@ export function createConsole(options: ConsoleOptions): Console {
     return agent;
   };
 
+  /** A budget's limits in USD units, checked the way the policy checks them. */
+  const limits = (action: { perCallUsd: string; monthlyUsd: string }) => {
+    const perCallUsd = toUnits(action.perCallUsd);
+    const periodUsd = toUnits(action.monthlyUsd);
+    if (perCallUsd <= 0n || periodUsd < perCallUsd) {
+      throw new HttpError(
+        400,
+        "the per-call limit must be above zero and within the monthly budget",
+        "bad_request",
+      );
+    }
+    return { perCallUsd, periodUsd };
+  };
+
   /** Checks an action and turns it into the contract call the passkey will sign. */
   const prepare = async (action: LeadAction): Promise<LeadCall> => {
     switch (action.type) {
@@ -359,16 +381,18 @@ export function createConsole(options: ConsoleOptions): Console {
       case "remove-agent":
         await requireAgent(action.ruleId);
         return account.removeRuleCall(action.ruleId);
+      case "edit-budget": {
+        const agent = await requireAgent(action.ruleId);
+        // Only the limits and vendors change. Pricing and the period length stay
+        // as they are, and the policy keeps what was already spent this period.
+        return account.setParamsCall(action.ruleId, {
+          ...agent.params,
+          ...limits(action),
+          payees: [...new Set(action.payees)],
+        });
+      }
       case "add-agent": {
-        const perCallUsd = toUnits(action.perCallUsd);
-        const periodUsd = toUnits(action.monthlyUsd);
-        if (perCallUsd <= 0n || periodUsd < perCallUsd) {
-          throw new HttpError(
-            400,
-            "the per-call limit must be above zero and within the monthly budget",
-            "bad_request",
-          );
-        }
+        const { perCallUsd, periodUsd } = limits(action);
         const agentKey = Buffer.from(StrKey.decodeEd25519PublicKey(action.publicKey)).toString(
           "hex",
         );

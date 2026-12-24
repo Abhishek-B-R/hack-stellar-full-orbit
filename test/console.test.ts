@@ -96,6 +96,9 @@ class FakeAccount implements ConsoleAccount {
   setFrozenCall(ruleId: number, frozen: boolean) {
     return this.call("freeze", ruleId, frozen);
   }
+  setParamsCall(ruleId: number, params: Parameters<ConsoleAccount["setParamsCall"]>[1]) {
+    return this.call("set-params", ruleId, params);
+  }
   approveCall(ruleId: number, to: string, amount: bigint, validUntil: number) {
     return this.call("approve", ruleId, to, amount, validUntil);
   }
@@ -416,6 +419,41 @@ describe("lead actions", () => {
     expect((await perform({ type: "remove-agent", ruleId: 7 })).status).toBe(404);
     expect((await perform({ type: "remove-agent", ruleId: 0 })).status).toBe(400);
     expect((await perform({ type: "drain" })).status).toBe(400);
+  });
+
+  it("change an agent's limits and vendors, keeping how it is priced", async () => {
+    const other = Keypair.random().publicKey();
+    const edit = {
+      type: "edit-budget",
+      ruleId: 1,
+      perCallUsd: "0.75",
+      monthlyUsd: "12",
+      payees: [payee, other, payee],
+    };
+    expect((await perform(edit)).status).toBe(200);
+    expect(account.calls).toEqual([
+      [
+        "set-params",
+        1,
+        {
+          ...agentState().params,
+          perCallUsd: 7_500_000n,
+          periodUsd: 120_000_000n,
+          payees: [payee, other],
+        },
+      ],
+    ]);
+  });
+
+  it("refuse budget edits that the policy would refuse or that name no agent", async () => {
+    const edit = { type: "edit-budget", ruleId: 1, perCallUsd: "1", monthlyUsd: "5", payees: [] };
+    expect((await begin({ ...edit, perCallUsd: "6" })).status).toBe(400);
+    expect((await begin({ ...edit, perCallUsd: "0" })).status).toBe(400);
+    expect((await begin({ ...edit, monthlyUsd: "-1" })).status).toBe(400);
+    expect((await begin({ ...edit, payees: ["not an address"] })).status).toBe(400);
+    expect((await begin({ ...edit, ruleId: 0 })).status).toBe(400);
+    expect((await begin({ ...edit, ruleId: 7 })).status).toBe(404);
+    expect(account.calls).toEqual([]);
   });
 
   it("drop a prompt the lead dismissed", async () => {
