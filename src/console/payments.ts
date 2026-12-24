@@ -2,7 +2,18 @@ import { Address, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { transferredAmount } from "../stellar/assets.js";
 import { rpcServer, type NetworkConfig } from "../stellar/network.js";
 import { LEAD_RULE_ID } from "../stipend/account.js";
+import type { RawBudget } from "../stipend/types.js";
 import { errorMessage } from "../util/errors.js";
+
+/**
+ * How a payment got past the policy, read from the change it made to the
+ * agent's budget entry.
+ */
+export type Charge =
+  /** It fit the budget, which was charged `usd` US dollars with seven decimals. */
+  | { readonly route: "budget"; readonly usd: bigint }
+  /** It used up a one-time approval the lead signed for exactly this vendor and amount. */
+  | { readonly route: "approval"; readonly amount: bigint };
 
 /** A stablecoin transfer out of the stipend account, as recorded by the token contract. */
 export interface Payment {
@@ -19,42 +30,86 @@ export interface Payment {
    * the lead. Undefined when the transaction does not settle the question.
    */
   readonly ruleId: number | undefined;
+  /** Undefined for the lead's own payments and when the ledger does not say. */
+  readonly charge: Charge | undefined;
 }
 
+/** Who paid in a transaction, and through which route of the policy. */
+export interface Attribution {
+  readonly ruleId: number | undefined;
+  readonly charge: Charge | undefined;
+}
+
+type RawUsage = RawBudget["usage"];
+
 /**
- * Finds out which rule of an account paid in a transaction, from the changes
- * the transaction made to the ledger.
+ * Finds out which rule of an account paid in a transaction, and how, from the
+ * changes the transaction made to the ledger.
  *
  * The policy updates an agent's budget entry in every payment the agent makes,
  * and only the policy can write there. That makes it proof, unlike the signed
  * envelope: whoever submits a transaction can attach authorization entries
- * that nothing ever checks and that name any rule they like.
+ * that nothing ever checks and that name any rule they like. Comparing the
+ * entry before and after tells whether the budget was charged, and how much,
+ * or whether a one-time approval was used up.
  */
-export function chargedRule(
+export function attribute(
   meta: xdr.TransactionMeta,
   policyId: string,
   accountId: string,
-): number | undefined {
-  if (meta.type !== "v3" && meta.type !== "v4") return undefined;
-  const rules = new Set<number>();
+): Attribution {
+  const unknown: Attribution = { ruleId: undefined, charge: undefined };
+  if (meta.type !== "v3" && meta.type !== "v4") return unknown;
+  const before = new Map<number, RawUsage | undefined>();
+  const after = new Map<number, RawUsage | undefined>();
   for (const { changes } of meta.value.operations) {
     for (const change of changes) {
-      if (change.type !== "ledgerEntryUpdated") continue;
+      const kind = change.type;
+      if (kind !== "ledgerEntryState" && kind !== "ledgerEntryUpdated") continue;
       const { data } = change.value;
       if (data.type !== "contractData") continue;
-      const { contract, key } = data.contractData;
+      const { contract, key, val } = data.contractData;
       if (Address.fromScAddress(contract).toString() !== policyId) continue;
       // DataKey::Budget(account, rule id)
-      const [kind, account, ruleId] = scValToNative(key) as [unknown, unknown, unknown];
-      if (kind === "Budget" && account === accountId && typeof ruleId === "number") {
-        rules.add(ruleId);
-      }
+      const [name, account, ruleId] = scValToNative(key) as [unknown, unknown, unknown];
+      if (name !== "Budget" || account !== accountId || typeof ruleId !== "number") continue;
+      const usage = usageOf(scValToNative(val));
+      if (kind === "ledgerEntryUpdated") after.set(ruleId, usage);
+      else before.set(ruleId, usage);
     }
   }
-  const [only] = rules;
+  const [only] = after.keys();
   // Agents cannot move money without the policy noticing, so this was a lead.
-  if (only === undefined) return LEAD_RULE_ID;
-  return rules.size === 1 ? only : undefined;
+  if (only === undefined) return { ruleId: LEAD_RULE_ID, charge: undefined };
+  if (after.size !== 1) return unknown;
+  const [old, now] = [before.get(only), after.get(only)];
+  return { ruleId: only, charge: old && now ? chargeBetween(old, now) : undefined };
+}
+
+/** The usage counters of a decoded budget, or undefined when it does not have their shape. */
+function usageOf(budget: unknown): RawUsage | undefined {
+  const usage = (budget as Partial<RawBudget> | null)?.usage;
+  if (
+    typeof usage?.payments !== "number" ||
+    typeof usage.total_spent_usd !== "bigint" ||
+    typeof usage.approved_spent !== "bigint"
+  ) {
+    return undefined;
+  }
+  return usage;
+}
+
+/**
+ * What one payment did to a budget. Anything other than exactly one payment,
+ * through exactly one route, is left unexplained rather than guessed at.
+ */
+function chargeBetween(before: RawUsage, after: RawUsage): Charge | undefined {
+  if (after.payments !== before.payments + 1) return undefined;
+  const usd = after.total_spent_usd - before.total_spent_usd;
+  const approved = after.approved_spent - before.approved_spent;
+  if (usd > 0n && approved === 0n) return { route: "budget", usd };
+  if (usd === 0n && approved > 0n) return { route: "approval", amount: approved };
+  return undefined;
 }
 
 const PAGE_SIZE = 200;
@@ -170,24 +225,35 @@ export class PaymentFeed {
       at: event.ledgerClosedAt,
       payee: String(scValToNative(payee)),
       amount: amount.toString(),
-      ruleId: await this.ruleOf(event.txHash, event.ledger),
+      ...(await this.attributionOf(event.txHash, event.ledger, amount)),
     });
   }
 
-  private async ruleOf(txHash: string, ledger: number): Promise<number | undefined> {
+  private async attributionOf(
+    txHash: string,
+    ledger: number,
+    amount: bigint,
+  ): Promise<Attribution> {
+    const unknown: Attribution = { ruleId: undefined, charge: undefined };
     const tx = await this.server.getTransaction(txHash);
     if (!("resultMetaXdr" in tx)) {
       // A node that lags behind the one that listed the event. Ask again next time.
       if (ledger >= tx.oldestLedger) throw new Error(`RPC does not know transaction ${txHash} yet`);
-      return undefined;
+      return unknown;
     }
     const { policyId, accountId } = this.options;
+    let found: Attribution;
     try {
-      return chargedRule(tx.resultMetaXdr, policyId, accountId);
+      found = attribute(tx.resultMetaXdr, policyId, accountId);
     } catch (error) {
       // One payment that cannot be attributed must not hide all the others.
       console.error(`[console] cannot tell who paid in ${txHash}:`, errorMessage(error));
-      return undefined;
+      return unknown;
     }
+    // An approval covers one exact amount; anything else is not this transfer's doing.
+    if (found.charge?.route === "approval" && found.charge.amount !== amount) {
+      return { ruleId: found.ruleId, charge: undefined };
+    }
+    return found;
   }
 }

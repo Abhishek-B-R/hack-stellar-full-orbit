@@ -126,6 +126,13 @@ export interface PaymentView {
   readonly amount: string;
   /** Label of the agent whose key authorized the payment, or "lead". */
   readonly paidBy: string;
+  /**
+   * How the policy let the payment through, as the ledger records it: charged
+   * to the agent's budget, or covered by a one-time approval from the lead.
+   * Undefined for the lead's own payments and when the ledger does not say.
+   */
+  readonly coveredBy?:
+    { readonly route: "budget"; readonly usd: string } | { readonly route: "approval" };
 }
 
 export interface RequestView extends Omit<ApprovalRequest, "amount" | "payee"> {
@@ -544,6 +551,12 @@ export function createConsole(options: ConsoleOptions): Console {
               ? "unknown"
               : (labels.get(payment.ruleId) ??
                 (payment.ruleId === LEAD_RULE_ID ? "lead" : `rule ${payment.ruleId}`)),
+          ...(payment.charge && {
+            coveredBy:
+              payment.charge.route === "budget"
+                ? { route: "budget", usd: fromUnits(payment.charge.usd) }
+                : { route: "approval" },
+          }),
         })),
         paymentsStale,
         enrollment,

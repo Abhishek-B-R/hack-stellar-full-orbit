@@ -124,7 +124,8 @@ function duration(seconds: number): string {
   return `${Math.round(seconds / 86_400)} d`;
 }
 
-function Meter(props: { label: string; spent: string; limit: string }) {
+/** `detail` replaces the "spent of limit" text, for where the amounts are already shown. */
+function Meter(props: { label: string; spent: string; limit: string; detail?: string }) {
   const ratio =
     Number(props.limit) > 0 ? Math.min(1, Number(props.spent) / Number(props.limit)) : 0;
   const level = ratio >= 1 ? "full" : ratio >= 0.8 ? "high" : "";
@@ -132,9 +133,13 @@ function Meter(props: { label: string; spent: string; limit: string }) {
     <div class="meter">
       <div class="label">
         <span>{props.label}</span>
-        <span>
-          <b>{usd(props.spent)}</b> of {usd(props.limit)}
-        </span>
+        {props.detail !== undefined ? (
+          <span>{props.detail}</span>
+        ) : (
+          <span>
+            <b>{usd(props.spent)}</b> of {usd(props.limit)}
+          </span>
+        )}
       </div>
       <div
         class="track"
@@ -414,6 +419,31 @@ function Request(props: {
   );
 }
 
+/** Summary under the payment count: how many the lead approved one by one. */
+function paymentsNote(payments: PaymentView[]): string {
+  const approved = payments.filter((payment) => payment.coveredBy?.route === "approval").length;
+  if (approved === 0) return "on the ledger";
+  return `on the ledger, ${approved} by lead approval`;
+}
+
+/** How the policy let a payment through, read from the ledger by the console. */
+function CoveredBy(props: { payment: PaymentView }) {
+  const { coveredBy, paidBy } = props.payment;
+  if (coveredBy?.route === "budget")
+    return (
+      <span class="covered" title="Charged to the agent's monthly budget at the oracle price">
+        <span class="route budget">Budget</span> <span class="meta">${coveredBy.usd}</span>
+      </span>
+    );
+  if (coveredBy?.route === "approval")
+    return (
+      <span class="covered" title="Used up a one-time approval the lead signed with a passkey">
+        <span class="route approval">Lead approval</span>
+      </span>
+    );
+  return <span class="meta">{paidBy === "lead" ? "Lead's signature" : "Not recorded"}</span>;
+}
+
 function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: string }) {
   if (props.payments.length === 0)
     return (
@@ -429,6 +459,7 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
             <th>Time</th>
             <th>Agent</th>
             <th>Paid to</th>
+            <th>Covered by</th>
             <th>Transaction</th>
             <th class="num">Amount</th>
           </tr>
@@ -439,6 +470,9 @@ function Payments(props: { payments: PaymentView[]; unit: string; explorerUrl: s
               <td data-label="Time">{new Date(payment.at).toLocaleString()}</td>
               <td data-label="Agent">{payment.paidBy}</td>
               <td data-label="Paid to">{vendorName(payment.payee)}</td>
+              <td data-label="Covered by">
+                <CoveredBy payment={payment} />
+              </td>
               <td data-label="Transaction">
                 <Hash
                   value={payment.txHash}
@@ -611,9 +645,18 @@ function App() {
             {usd(String(spent))}
             <span class="unit">of {usd(String(limit))}</span>
           </div>
-          <Meter label="All agents, this period" spent={String(spent)} limit={String(limit)} />
+          <Meter
+            label="All agents, this period"
+            spent={String(spent)}
+            limit={String(limit)}
+            detail={limit > 0 ? `${Math.min(100, Math.round((spent / limit) * 100))}%` : ""}
+          />
         </div>
-        <Tile label="Payments" value={String(overview.payments.length)} note="on the ledger" />
+        <Tile
+          label="Payments"
+          value={String(overview.payments.length)}
+          note={paymentsNote(overview.payments)}
+        />
         <Tile
           label="Pending approvals"
           value={String(pendingCount)}

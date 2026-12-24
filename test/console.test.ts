@@ -2,8 +2,9 @@ import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Keypair } from "@stellar/stellar-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createConsole, type ConsoleAccount } from "../src/console/app.js";
+import { createConsole, type ConsoleAccount, type Overview } from "../src/console/app.js";
 import type { LeadPasskey } from "../src/console/lead.js";
+import type { Payment } from "../src/console/payments.js";
 import { invocation } from "../src/stellar/contract.js";
 import { agentKeyOf, type LeadCall, type Quote } from "../src/stipend/account.js";
 import { signApprovalRequest } from "../src/stipend/approval-request.js";
@@ -151,6 +152,7 @@ let consoleToken: string;
 let setupCode: string;
 let outcome: Awaited<ReturnType<typeof lookUp>>;
 let refreshPayments: () => Promise<void>;
+let knownPayments: Payment[];
 
 beforeEach(async () => {
   account = new FakeAccount();
@@ -159,6 +161,7 @@ beforeEach(async () => {
   enroll = async () => 9;
   outcome = "pending";
   refreshPayments = async () => undefined;
+  knownPayments = [];
   const created = createConsole({
     account,
     feePayer: Keypair.random(),
@@ -175,7 +178,7 @@ beforeEach(async () => {
     signing,
     lookUp: async () => outcome,
     balance: async () => 15_000_000n,
-    payments: { known: () => [], refresh: () => refreshPayments() },
+    payments: { known: () => knownPayments, refresh: () => refreshPayments() },
   });
   ({ consoleToken, setupCode } = created);
   server = await listen(created.app, 0);
@@ -601,6 +604,32 @@ describe("console pages", () => {
       paymentsStale: true,
       agents: [{ label: "research-agent" }],
     });
+  });
+
+  it("says how each payment got through: the budget and its charge, an approval, or the lead", async () => {
+    const payment = (id: string, ruleId: number | undefined, charge: Payment["charge"]) => ({
+      id,
+      txHash: id.padEnd(64, "0"),
+      ledger: LEDGER,
+      at: "2026-12-22T00:00:00Z",
+      payee,
+      amount: "3000000",
+      ruleId,
+      charge,
+    });
+    knownPayments = [
+      payment("a", 1, { route: "budget", usd: 19_997n }),
+      payment("b", 1, { route: "approval", amount: 3_000_000n }),
+      payment("c", 0, undefined),
+      payment("d", undefined, undefined),
+    ];
+    const { payments } = (await (await fetch(`${base}/api/overview`)).json()) as Overview;
+    expect(payments.map(({ paidBy, coveredBy }) => [paidBy, coveredBy])).toEqual([
+      ["research-agent", { route: "budget", usd: "0.0019997" }],
+      ["research-agent", { route: "approval" }],
+      ["lead", undefined],
+      ["unknown", undefined],
+    ]);
   });
 
   it("cannot be shown in a frame", async () => {

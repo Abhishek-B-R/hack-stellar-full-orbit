@@ -1,8 +1,9 @@
-import { Address, Keypair, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
-import { PaymentFeed, chargedRule, type PaymentFeedOptions } from "../src/console/payments.js";
+import { PaymentFeed, attribute, type PaymentFeedOptions } from "../src/console/payments.js";
 import { TESTNET } from "../src/stellar/network.js";
 import fixture from "./fixtures/agent-payment.json" with { type: "json" };
+import approved from "./fixtures/approval-payment.json" with { type: "json" };
 
 type Server = NonNullable<PaymentFeedOptions["server"]>;
 type Event = rpc.Api.EventResponse;
@@ -10,6 +11,7 @@ type Event = rpc.Api.EventResponse;
 const { accountId, policyId } = fixture;
 const OTHER = "CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD";
 const meta = xdr.TransactionMeta.fromXdr(fixture.resultMetaXdr, "base64");
+const approvedMeta = xdr.TransactionMeta.fromXdr(approved.resultMetaXdr, "base64");
 const payee = Keypair.random().publicKey();
 /** How far one `getEvents` call scans. */
 const SCAN = 10_000;
@@ -17,7 +19,12 @@ const SCAN = 10_000;
 const cursorAt = (ledger: number, index = 4_294_967_295) =>
   `${((BigInt(ledger) << 32n) | 0xffff_ffffn).toString().padStart(19, "0")}-${index}`;
 
-const event = (ledger: number, index: number, txHash = `${ledger}`): Event =>
+const event = (
+  ledger: number,
+  index: number,
+  txHash = `${ledger}`,
+  amount = BigInt(index + 1),
+): Event =>
   ({
     id: cursorAt(ledger, index),
     txHash,
@@ -28,7 +35,7 @@ const event = (ledger: number, index: number, txHash = `${ledger}`): Event =>
       Address.fromString(accountId).toScVal(),
       Address.fromString(payee).toScVal(),
     ],
-    value: nativeToScVal(BigInt(index + 1), { type: "i128" }),
+    value: nativeToScVal(amount, { type: "i128" }),
   }) as unknown as Event;
 
 /** Serves events the way Stellar RPC does: a page at a time, over a limited stretch of ledgers. */
@@ -88,14 +95,58 @@ class FakeRpc {
   }
 }
 
-describe("chargedRule", () => {
-  it("reads the paying agent off the ledger changes of a real payment", () => {
-    expect(chargedRule(meta, policyId, accountId)).toBe(fixture.ruleId);
+/**
+ * A copy of `source` in which the policy's budget entry after the payment has
+ * `field` of its usage set to `value`, as if the policy had written that.
+ */
+function rewriteUsage(source: xdr.TransactionMeta, field: string, value: xdr.ScVal) {
+  const copy = xdr.TransactionMeta.fromXdr(source.toXDR());
+  if (copy.type !== "v4") throw new Error("expected v4 metadata");
+  const entryOf = (map: xdr.ScVal, name: string) =>
+    map.type === "scvMap" ? map.map?.find(({ key }) => scValToNative(key) === name) : undefined;
+  for (const { changes } of copy.value.operations) {
+    for (const change of changes) {
+      if (change.type !== "ledgerEntryUpdated") continue;
+      const { data } = change.value;
+      if (data.type !== "contractData") continue;
+      const usage = entryOf(data.contractData.val, "usage");
+      const entry = usage && entryOf(usage.val, field);
+      // Decoded XDR is read-only by type; this test edits its own copy on purpose.
+      if (entry) (entry as { val: xdr.ScVal }).val = value;
+    }
+  }
+  return copy;
+}
+
+describe("attribute", () => {
+  it("reads the paying agent and the dollars charged off the ledger changes of a real payment", () => {
+    expect(attribute(meta, policyId, accountId)).toEqual({
+      ruleId: fixture.ruleId,
+      charge: { route: "budget", usd: 19_997n },
+    });
+  });
+
+  it("tells a real payment that used up the lead's one-time approval", () => {
+    expect(attribute(approvedMeta, approved.policyId, approved.accountId)).toEqual({
+      ruleId: approved.ruleId,
+      charge: { route: "approval", amount: 3_000_000n },
+    });
   });
 
   it("takes a payment that charged no budget of the account for the lead's", () => {
-    expect(chargedRule(meta, policyId, OTHER)).toBe(0);
-    expect(chargedRule(meta, OTHER, accountId)).toBe(0);
+    const lead = { ruleId: 0, charge: undefined };
+    expect(attribute(meta, policyId, OTHER)).toEqual(lead);
+    expect(attribute(meta, OTHER, accountId)).toEqual(lead);
+  });
+
+  it("names the agent but leaves the route open when the counters do not add up", () => {
+    const unexplained = { ruleId: fixture.ruleId, charge: undefined };
+    // Two payments recorded at once: which transfer used which route is not known.
+    const twice = rewriteUsage(meta, "payments", xdr.ScVal.scvU32(2));
+    expect(attribute(twice, policyId, accountId)).toEqual(unexplained);
+    // Both the budget and an approval moved.
+    const both = rewriteUsage(meta, "approved_spent", nativeToScVal(5n, { type: "i128" }));
+    expect(attribute(both, policyId, accountId)).toEqual(unexplained);
   });
 });
 
@@ -170,12 +221,31 @@ describe("PaymentFeed", () => {
     expect(feed.known()).toMatchObject([{ ruleId: fixture.ruleId }]);
   });
 
+  it("credits an approval only to the transfer of exactly the approved amount", async () => {
+    const rpc = new FakeRpc();
+    rpc.resultMeta = () => approvedMeta;
+    rpc.events = [event(10, 0, "exact", 3_000_000n), event(11, 0, "other", 2_000_000n)];
+    const feed = new PaymentFeed({
+      accountId: approved.accountId,
+      policyId: approved.policyId,
+      tokenContractId: OTHER,
+      startLedger: 1,
+      network: TESTNET,
+      server: rpc.server,
+    });
+    await feed.refresh();
+    expect(feed.known().map(({ txHash, ruleId, charge }) => [txHash, ruleId, charge])).toEqual([
+      ["other", approved.ruleId, undefined],
+      ["exact", approved.ruleId, { route: "approval", amount: 3_000_000n }],
+    ]);
+  });
+
   it("lists a payment it cannot attribute instead of failing", async () => {
     const rpc = new FakeRpc();
     rpc.events = [event(10, 0)];
     rpc.resultMeta = () => ({ type: "v4", value: { operations: [{ changes: [null] }] } });
     const feed = rpc.feed();
     await feed.refresh();
-    expect(feed.known()).toMatchObject([{ ruleId: undefined, amount: "1" }]);
+    expect(feed.known()).toMatchObject([{ ruleId: undefined, charge: undefined, amount: "1" }]);
   });
 });
