@@ -65,7 +65,14 @@ export function attribute(
   for (const { changes } of meta.value.operations) {
     for (const change of changes) {
       const kind = change.type;
-      if (kind !== "ledgerEntryState" && kind !== "ledgerEntryUpdated") continue;
+      // The value before the transaction comes as `State`, or as `Restored` when
+      // the entry was brought back from the archive in this same transaction.
+      if (
+        kind !== "ledgerEntryState" &&
+        kind !== "ledgerEntryRestored" &&
+        kind !== "ledgerEntryUpdated"
+      )
+        continue;
       const { data } = change.value;
       if (data.type !== "contractData") continue;
       const { contract, key, val } = data.contractData;

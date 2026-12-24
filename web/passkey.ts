@@ -33,22 +33,41 @@ export async function knownPasskey(accountId: string): Promise<string | undefine
 export const setupCode = (): string | undefined =>
   new URLSearchParams(location.hash.slice(1)).get("setup") ?? undefined;
 
+/** Asks the device for a new P-256 passkey, with errors a lead can act on. */
+async function createCredential(accountId: string): Promise<Credential | null> {
+  try {
+    return await navigator.credentials.create({
+      publicKey: {
+        rp: { name: "Stipend" },
+        user: {
+          id: crypto.getRandomValues(new Uint8Array(16)),
+          name: `lead of ${accountId.slice(0, 6)}...${accountId.slice(-4)}`,
+          displayName: "Team lead",
+        },
+        // The new key proves itself by signing later; this challenge is not checked.
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        // The account's verifier checks P-256 only, so no other algorithm is offered.
+        pubKeyCredParams: [{ type: "public-key", alg: ES256 }],
+        authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+    if (error.name === "NotAllowedError") {
+      throw new Error("The passkey prompt was dismissed or timed out. Nothing was set up.");
+    }
+    if (error.name === "NotSupportedError") {
+      throw new Error(
+        "This device cannot create a P-256 (ES256) passkey. Try a phone or a security key.",
+      );
+    }
+    throw error;
+  }
+}
+
 /** Creates a passkey on this device and has it added as a lead of the account. */
 export async function enrollPasskey(accountId: string, code: string): Promise<string> {
-  const created = await navigator.credentials.create({
-    publicKey: {
-      rp: { name: "Stipend" },
-      user: {
-        id: crypto.getRandomValues(new Uint8Array(16)),
-        name: `lead of ${accountId.slice(0, 6)}...${accountId.slice(-4)}`,
-        displayName: "Team lead",
-      },
-      // The new key proves itself by signing later; this challenge is not checked.
-      challenge: crypto.getRandomValues(new Uint8Array(32)),
-      pubKeyCredParams: [{ type: "public-key", alg: ES256 }],
-      authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
-    },
-  });
+  const created = await createCredential(accountId);
   if (!(created instanceof PublicKeyCredential)) throw new Error("no passkey was created");
   const response = created.response as AuthenticatorAttestationResponse;
   const spki = response.getPublicKey();

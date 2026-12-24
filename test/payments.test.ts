@@ -139,6 +139,27 @@ describe("attribute", () => {
     expect(attribute(meta, OTHER, accountId)).toEqual(lead);
   });
 
+  it("reads the state before the payment off an entry restored from the archive", () => {
+    const copy = xdr.TransactionMeta.fromXdr(meta.toXDR());
+    if (copy.type !== "v4") throw new Error("expected v4 metadata");
+    for (const { changes } of copy.value.operations) {
+      // Decoded XDR is read-only by type; this test edits its own copy on purpose.
+      const list = changes as xdr.LedgerEntryChange[];
+      list.forEach((change, index) => {
+        if (change.type === "ledgerEntryState") {
+          list[index] = xdr.LedgerEntryChange.ledgerEntryRestored(change.value);
+        }
+      });
+    }
+    const kinds = copy.value.operations.flatMap(({ changes }) => changes.map(({ type }) => type));
+    expect(kinds).toContain("ledgerEntryRestored");
+    expect(kinds).not.toContain("ledgerEntryState");
+    expect(attribute(copy, policyId, accountId)).toEqual({
+      ruleId: fixture.ruleId,
+      charge: { route: "budget", usd: 19_997n },
+    });
+  });
+
   it("names the agent but leaves the route open when the counters do not add up", () => {
     const unexplained = { ruleId: fixture.ruleId, charge: undefined };
     // Two payments recorded at once: which transfer used which route is not known.

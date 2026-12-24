@@ -291,6 +291,10 @@ function VendorPicker(props: { vendors: VendorView[]; selected?: VendorView[] })
   );
 }
 
+/** A dollar amount for a form field: "1" as "1.00", finer amounts left exact. */
+const centsField = (value: string) =>
+  /^\d+(\.\d{1,2})?$/.test(value) ? Number(value).toFixed(2) : value;
+
 /**
  * Changes an agent's limits and vendors. The policy keeps what was already
  * spent this month, so lowering a limit cannot hand out a fresh budget.
@@ -320,11 +324,21 @@ function EditBudget(props: {
     <form class="add edit" onSubmit={submit} aria-label={`Edit the budget of ${agent.label}`}>
       <label>
         Monthly budget, USD
-        <input name="monthlyUsd" required inputMode="decimal" defaultValue={agent.periodUsd} />
+        <input
+          name="monthlyUsd"
+          required
+          inputMode="decimal"
+          defaultValue={centsField(agent.periodUsd)}
+        />
       </label>
       <label>
         Per call, USD
-        <input name="perCallUsd" required inputMode="decimal" defaultValue={agent.perCallUsd} />
+        <input
+          name="perCallUsd"
+          required
+          inputMode="decimal"
+          defaultValue={centsField(agent.perCallUsd)}
+        />
       </label>
       <VendorPicker vendors={props.vendors} selected={agent.payees} />
       <p class="meta wide">What was spent this month still counts against the new budget.</p>
