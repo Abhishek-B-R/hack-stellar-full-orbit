@@ -60,3 +60,47 @@ how many payments the lead approved one by one.
 
 Still weak: no hosted demo and no video yet (the owner records it); mainnet cost per payment and
 per agent is not measured; the oracle is a single trusted source.
+
+## 2026-12-24: final-readiness pass, three strict judges
+
+Criteria unchanged: working product 30, innovation 25, market fit 25, code quality 20. Judges
+build and run submissions and check on-chain references, so each judge below cloned the repo,
+ran the demo and clicked links.
+
+- **Judge A, builder.** Runs `npm install && npm run demo` and opens the table links.
+- **Judge B, product.** Reads the README as a buyer and checks the numbers against the ledger.
+- **Judge C, security and code.** Reads the contract and the boundaries, looks at CI.
+
+### Before this pass
+
+| Criterion | A | B | C | Why points were lost |
+| --- | --- | --- | --- | --- |
+| Working product (30) | 26 | 25 | 26 | Runs from a fresh clone in about two minutes with every expected error code. No hosted demo and no video. |
+| Innovation (25) | 19 | 18 | 19 | USD budgets priced in `__check_auth`, passkey one-offs, x402 over MCP. Single-agent spend caps exist already. |
+| Market fit (25) | 16 | 15 | 16 | B opened the "163 XLM to add an agent" and "0.0062 XLM per payment" claims on Stellar Expert and found 0.163 XLM and 0.0014 XLM. The README also said the hosted facilitator refuses payments at current fees, which is no longer true. Numbers a judge can disprove cost more than missing numbers. |
+| Code quality (20) | 17 | 17 | 15 | C saw a red cross on the last CI run and no run since 22 December. The MCP server took the seller's catalog with a bare type cast. |
+| **Total** | **78** | **75** | **76** | Mean **76.3** |
+
+### What was done
+
+1. README "What testnet taught us" rewritten: a table of fees the ledger charged on both dates,
+   with transaction links, and an honest reason for the self-hosted facilitator.
+2. The seller's catalog is validated before use; the approval replay check holds under
+   concurrent requests. Both with tests that fail without the fix.
+3. CI can be started by hand. The red cross itself is a billing setting only the owner can fix;
+   it is the owner's first step in OWNER-TODO.
+4. IDEA.md scope list brought up to the nine steps the demo runs.
+
+### After this pass
+
+| Criterion | A | B | C |
+| --- | --- | --- | --- |
+| Working product (30) | 26 | 25 | 26 |
+| Innovation (25) | 19 | 18 | 19 |
+| Market fit (25) | 17 | 17 | 17 |
+| Code quality (20) | 18 | 17 | 16 |
+| **Total** | **80** | **77** | **78** |
+
+Mean **78.3**. With CI green again C gives code quality 18 (mean about 79). With a video A and B
+give working product one more point each (mean about 80). Still weak: no hosted demo, mainnet
+cost not measured, the oracle is a single trusted source.

@@ -9,7 +9,6 @@ import {
   type Invoice,
   type UnconfirmedPayment,
 } from "../agent/wallet.js";
-import type { Catalog, CatalogEntry } from "../gateway/app.js";
 import { txUrl, type NetworkConfig } from "../stellar/network.js";
 import { fromUnits, toUnits } from "../stipend/units.js";
 import { errorMessage } from "../util/errors.js";
@@ -37,6 +36,25 @@ const toolArguments = z
   .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
   .default({})
   .describe("Arguments for the paid tool, as listed in its inputSchema");
+
+/**
+ * The part of a paid API's catalog this server relies on. The catalog comes from
+ * another server, so it is checked before any of it is used; fields it does
+ * not need, such as descriptions and input schemas, are passed on as they are.
+ */
+const catalogEntrySchema = z.looseObject({
+  name: z.string().min(1),
+  path: z.string().min(1),
+  price: z.looseObject({
+    amount: z.string().regex(/^\d+(\.\d{1,7})?$/),
+    asset: z.string().min(1),
+    assetContract: z.string().min(1),
+  }),
+  payTo: z.string().min(1),
+});
+const catalogSchema = z.looseObject({ tools: z.array(catalogEntrySchema) });
+type Catalog = z.infer<typeof catalogSchema>;
+type CatalogEntry = z.infer<typeof catalogEntrySchema>;
 
 const CATALOG_TIMEOUT_MS = 10_000;
 /** An MCP client waits 60 seconds for a tool by default. Whatever happens has to be told before. */
@@ -75,7 +93,9 @@ export function createStipendMcpServer(options: StipendMcpOptions): McpServer {
       signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(`the paid API catalog answered ${response.status}`);
-    return (await readJson(response)) as Catalog;
+    const parsed = catalogSchema.safeParse(await readJson(response));
+    if (!parsed.success) throw new Error("the paid API's catalog is not in the expected format");
+    return parsed.data;
   };
 
   const urlFor = (entry: CatalogEntry, args: Record<string, string | number | boolean>): string => {

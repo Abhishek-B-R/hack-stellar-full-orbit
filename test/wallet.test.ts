@@ -42,6 +42,8 @@ let base: string;
 let wallet: AgentWallet;
 /** Payments the seller was handed. */
 let received: number;
+/** Replaces the catalog the paid API serves, when set. */
+let catalog: unknown;
 let invoice: { accepts: Record<string, unknown>[] };
 let answer: (req: Request, res: Response) => void;
 let path: string;
@@ -67,6 +69,7 @@ const settled = (overrides: Partial<SettleResponse> = {}) =>
 
 beforeEach(async () => {
   received = 0;
+  catalog = undefined;
   path = "/tool";
   invoice = { accepts: [option()] };
   answer = (_req, res) => void res.set("PAYMENT-RESPONSE", settled()).json({ data: 1 });
@@ -75,7 +78,9 @@ beforeEach(async () => {
   const app = express();
   app.get("/v1/catalog", (_req, res) => {
     const price = { amount: "0.002", asset: "USDC", assetContract: TOKEN };
-    res.json({ network: TESTNET.caip2, tools: [{ name: "tool", path, price, payTo: seller }] });
+    res.json(
+      catalog ?? { network: TESTNET.caip2, tools: [{ name: "tool", path, price, payTo: seller }] },
+    );
   });
   app.get("/moved", (_req, res) => res.redirect("/tool"));
   app.get("/tool", (req, res) => {
@@ -255,6 +260,17 @@ describe("call_paid_tool", () => {
     expect(isError).toBe(true);
     expect(text).toContain("unconfirmed");
     expect(text).toContain("Do not call the tool again");
+  });
+
+  it("refuses a catalog that is not in the expected format, without paying", async () => {
+    const price = { amount: "a lot", asset: "USDC", assetContract: TOKEN };
+    catalog = { network: TESTNET.caip2, tools: [{ name: "tool", path, price, payTo: seller }] };
+    const { isError, text } = await callTool();
+    expect(isError).toBe(true);
+    expect(text).toContain("not in the expected format");
+    catalog = { tools: "none" };
+    expect((await callTool()).text).toContain("not in the expected format");
+    expect(received).toBe(0);
   });
 
   it("does not follow the catalog to another server", async () => {

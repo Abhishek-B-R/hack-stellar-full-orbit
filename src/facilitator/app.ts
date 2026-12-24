@@ -11,12 +11,13 @@ import { HttpError, errorHandler, route } from "../util/http.js";
 /**
  * Highest fee, in stroops, this facilitator will sponsor for one settlement.
  *
- * The x402 default is 50,000. On testnet in December 2026 storage rent is
- * priced so high that even a payment from a plain keypair account simulates
- * at about 58,000 stroops, and one from a team account at about 70,000. The
- * hosted facilitator at x402.org keeps the default and refuses both, so
- * settling here takes a facilitator with a higher ceiling. The ceiling still
- * bounds what a malicious payload can cost.
+ * The x402 default is 50,000. On testnet on 2026-12-22 storage rent was priced
+ * so high that even a payment from a plain keypair account simulated at about
+ * 58,000 stroops, and one from a team account at about 70,000. The hosted
+ * facilitator at x402.org keeps the default and refused both. By 2026-12-24
+ * rent had fallen and a team account payment cost about 14,000 stroops, but
+ * rent moves, and a demo that stops settling when it rises is no demo. The
+ * ceiling still bounds what a malicious payload can cost.
  */
 export const DEFAULT_MAX_FEE_STROOPS = 500_000;
 

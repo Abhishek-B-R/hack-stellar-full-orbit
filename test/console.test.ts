@@ -316,6 +316,31 @@ describe("approval requests from agents", () => {
     expect((await post("/api/requests", signed)).status).toBe(409);
   });
 
+  it("files the same signed request once when it arrives twice at the same time", async () => {
+    const signed = signedRequest();
+    // Both arrive while the first is still being checked against the ledger.
+    const quote = account.quote.bind(account);
+    account.quote = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return quote();
+    };
+    const answers = await Promise.all([
+      post("/api/requests", signed),
+      post("/api/requests", signed),
+    ]);
+    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 409]);
+    const overview = (await (await fetch(`${base}/api/overview`)).json()) as Overview;
+    expect(overview.requests).toHaveLength(1);
+  });
+
+  it("takes a signed request again when it was turned away before being filed", async () => {
+    const signed = signedRequest();
+    account.quoteResult = { allowed: true, route: "Budget", usd: 1n };
+    expect((await post("/api/requests", signed)).status).toBe(409);
+    account.quoteResult = { allowed: false, denial: new PolicyDeniedError(6) };
+    expect((await post("/api/requests", signed)).status).toBe(201);
+  });
+
   it("closes open requests when their agent is removed", async () => {
     const id = await fileRequest();
     expect((await perform({ type: "remove-agent", ruleId: 1 })).status).toBe(200);

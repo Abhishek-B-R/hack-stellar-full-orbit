@@ -52,7 +52,8 @@ Built and run end to end on Stellar testnet:
 - MCP server, paid API and x402 facilitator settling Circle testnet USDC.
 - Team console where the lead signs with a browser passkey.
 - `npm run demo`: one command that reproduces policy created, paid call, over-budget rejection,
-  blocked vendor and expired policy as new testnet transactions.
+  passkey approval, blocked vendor, expired policy, frozen agent and raised budget as new testnet
+  transactions.
 
 Not in scope: mainnet, a hosted service with user accounts, and a language model. The demo agent
 is scripted so that every run shows the same thing and needs no API keys.

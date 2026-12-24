@@ -3,6 +3,44 @@
 **Deadline: 2026-12-30 01:30 IST** (2026-12-29 20:00 UTC). The DoraHacks countdown is the
 official clock. Late submissions are not accepted.
 
+## Changes found on 2026-12-24 (final-readiness pass)
+
+1. **The repository is already public.** GitHub reports it as public today. Step 2 below is now
+   only description and topics. Everything in `internal/`, these notes included, can be read by
+   anyone right now (see "Decide about `internal/`" below).
+2. **CI is red and has not run since 22 December.** The last two runs on GitHub show a red cross.
+   GitHub did not start the jobs: "recent account payments have failed or your spending limit
+   needs to be increased. Please check the 'Billing & plans' section in your settings". The code
+   itself passes every check locally (153 TypeScript tests, 44 Rust tests, typecheck, format).
+   Fix the billing setting, then Actions, CI, "Run workflow" on `main` (a manual trigger was
+   added for this). A judge who opens the repo sees the red cross first.
+3. **Testnet fees fell more than a hundred times since 22 December.** The README quoted 163 XLM
+   to add an agent and 0.0062 XLM per payment; today it is 0.163 XLM and 0.0014 XLM. The README
+   now shows both dates with transaction links, and no longer says the hosted x402 facilitator
+   refuses payments "at current fees" (it would not today). The submission text below is fixed.
+4. **A demo video is optional.** A news write-up of the official timeline says so in as many
+   words; no maximum length is published anywhere. The two-minute script below stays.
+5. **Rules otherwise unchanged.** DoraHacks still blocks automated reads (a human check page), so
+   this was read from Lumen Loop, DevGrants Daily (checked against the organizer's page on
+   24 December) and a 14 December news write-up. New details: winners get at most one prize per
+   project, XLM is paid at the market rate on the payment day, and unclaimed places are not
+   awarded if fewer than ten projects are eligible. **Open the DoraHacks Detail and Rules tabs
+   yourself once** and check four things nobody could read for you: the SDF employee and judge
+   exclusion, any rule about disclosing tools used, any change to the deadline, and the exact
+   BUIDL form fields.
+
+### Decide about `internal/`
+
+The folder holds these notes and the scoring and bug-hunt logs. Judges do not need it. Because
+the repo is public it is visible now, and deleting the folder does not remove it from the git
+history. If you prefer judges not to see it, delete the folder in one commit before you submit:
+
+```bash
+git rm -r internal && git commit -m "Remove owner notes" && git push
+```
+
+Keep `internal/SUBMIT-DAY.md` somewhere on your own machine first.
+
 ## Contest rules, re-checked 2026-12-24
 
 No change found. DoraHacks itself refuses automated reads, so this was checked against the
@@ -12,22 +50,24 @@ December 2026"):
 - Submissions close 2026-12-29 20:00 UTC = **2026-12-30 01:30 IST**. Opened 2026-12-14 16:00 UTC.
   Only work done in that window counts; the first commit here is from 2026-12-22.
 - Judging: working product 30, innovation 25, market fit 25, code quality 20.
-- Needed: a public repo with a README and run instructions, and a testnet or mainnet deployment
-  judges can verify (contract IDs or transaction hashes). No video requirement is published; a
-  video still helps.
+- Needed: a public repo (GitHub, GitLab or Bitbucket) with a README and run instructions, and a
+  testnet or mainnet deployment judges can verify (contract IDs or transaction hashes). Judges
+  build and run submissions. A video is optional.
 - Prizes: $10,000 in XLM over ten places (1st $3,000). Winners pass a Didit ID check and send a
   W-9 or W-8BEN within 14 days.
 - Please glance at the DoraHacks page once yourself in case anything changed there.
 
 ## Your steps
 
-Everything else is done, pushed to `main` and verified from a fresh clone on 2026-12-24.
+Everything else is done and was verified from a fresh clone on 2026-12-24 (demo: 2m 7s, all
+nine steps, every expected error code). The exact submit-day steps are in `internal/SUBMIT-DAY.md`.
 
 | By (IST) | Step |
 | --- | --- |
+| 2026-12-25 22:00 | Fix GitHub billing, then run CI by hand (change 2 above) until it is green. |
 | 2026-12-26 22:00 | Try the passkey flow once with your own device (below). It has only been run with a browser's virtual authenticator. |
-| 2026-12-27 22:00 | Record the two-minute video (script below) and upload it unlisted. |
-| 2026-12-28 20:00 | Make the repository public, add description and topics, then submit the BUIDL on DoraHacks with the text below. |
+| 2026-12-27 22:00 | Record the two-minute video (script below) and upload it unlisted. Optional, but it helps judges who do not run the demo. |
+| 2026-12-28 19:00 | Submit, following `internal/SUBMIT-DAY.md` step by step. |
 | 2026-12-29 20:00 | Last safe moment to change anything. Do not push in the final hours. |
 | 2026-12-30 01:30 | Hard deadline. |
 
@@ -43,9 +83,9 @@ Needs Node.js 22.12 or newer. When the run pauses, open the setup link it prints
 passkey" once, then "Approve once". If your device says it cannot create the passkey, use a
 phone or a security key: the account only verifies P-256 (ES256) passkeys.
 
-### 2. Make the repository public
+### 2. Repository description and topics
 
-- Settings, General, Danger Zone, Change visibility: **public**.
+- The repository is public already. On its main page, the gear next to "About".
 - Description: "Team expense control for AI agents: USD budgets, vendor allowlists and passkey
   approvals, enforced on Stellar." Topics: `stellar`, `soroban`, `x402`, `mcp`,
   `smart-accounts`, `passkeys`, `ai-agents`.
@@ -103,8 +143,8 @@ oracle, the Stellar DEX.
 
 Honest limits, also in the README: testnet only and not audited; the scripted run uses a software
 passkey while the interactive run uses yours; the demo agent is scripted; the two vendors are
-ours; the facilitator is self-hosted because the hosted one refuses payments at current testnet
-fees.
+ours; the facilitator is self-hosted because the hosted one refused our payments when testnet rent
+was high, and rent can rise again.
 
 **Testnet links:** paste the table from the "Proof on testnet" section of the README.
 

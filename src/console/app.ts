@@ -752,44 +752,52 @@ export function createConsole(options: ConsoleOptions): Console {
         throw new HttpError(401, "signature does not match the agent key", "bad_signature");
       }
       requireFresh(request.signature);
-      const agent = (await account.agents()).findLast((entry) => entry.key === request.agentKey);
-      if (!agent) throw new HttpError(403, "not an agent of this account", "unknown_agent");
-      if (request.token !== agent.token || request.token !== token.contractId) {
-        throw new HttpError(409, "the agent has no budget in this token", "not_approvable");
-      }
-
-      // Only keep requests an approval can actually unblock.
-      const quote = await account.quote(agent.ruleId, request.payee, BigInt(request.amount));
-      if (quote.allowed) {
-        throw new HttpError(409, "this payment is already allowed; just pay", "already_allowed");
-      }
-      if (!quote.denial.approvable) {
-        throw new HttpError(
-          409,
-          `an approval cannot help: ${quote.denial.message}`,
-          "not_approvable",
-        );
-      }
-      if (inbox.pendingFor(request.agentKey).length >= MAX_OPEN_REQUESTS_PER_AGENT) {
-        throw new HttpError(
-          429,
-          "too many open approval requests for this agent",
-          "too_many_requests",
-        );
-      }
-
-      const created = inbox.add({
-        agentKey: request.agentKey,
-        agentLabel: agent.label,
-        ruleId: agent.ruleId,
-        token: request.token,
-        payee: request.payee,
-        amount: request.amount,
-        resource: request.resource,
-        reason: request.reason.trim(),
-        deniedBy: quote.denial.reason,
-      });
+      // Held while the request is checked, so that the same signed request sent
+      // twice at once is filed once. Released if it is not filed after all.
       seenRequests.set(request.signature, Date.now());
+      let created: ApprovalRequest;
+      try {
+        const agent = (await account.agents()).findLast((entry) => entry.key === request.agentKey);
+        if (!agent) throw new HttpError(403, "not an agent of this account", "unknown_agent");
+        if (request.token !== agent.token || request.token !== token.contractId) {
+          throw new HttpError(409, "the agent has no budget in this token", "not_approvable");
+        }
+
+        // Only keep requests an approval can actually unblock.
+        const quote = await account.quote(agent.ruleId, request.payee, BigInt(request.amount));
+        if (quote.allowed) {
+          throw new HttpError(409, "this payment is already allowed; just pay", "already_allowed");
+        }
+        if (!quote.denial.approvable) {
+          throw new HttpError(
+            409,
+            `an approval cannot help: ${quote.denial.message}`,
+            "not_approvable",
+          );
+        }
+        if (inbox.pendingFor(request.agentKey).length >= MAX_OPEN_REQUESTS_PER_AGENT) {
+          throw new HttpError(
+            429,
+            "too many open approval requests for this agent",
+            "too_many_requests",
+          );
+        }
+
+        created = inbox.add({
+          agentKey: request.agentKey,
+          agentLabel: agent.label,
+          ruleId: agent.ruleId,
+          token: request.token,
+          payee: request.payee,
+          amount: request.amount,
+          resource: request.resource,
+          reason: request.reason.trim(),
+          deniedBy: quote.denial.reason,
+        });
+      } catch (error) {
+        seenRequests.delete(request.signature);
+        throw error;
+      }
       res.status(201).json(requestView(created));
     }),
   );

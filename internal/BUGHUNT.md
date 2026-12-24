@@ -16,3 +16,18 @@ Each round picked one area, read the code, tried the failure case and fixed what
 | 8 | Edit budget on chain | Raise the limit mid-period and pay again | Ran in two testnet runs: `set_params` signed by the lead passkey through the console API, and the brief refused in step 3 then paid from the budget. (In the interactive run a browser passkey signed the approval; the raise is always signed by the scripted lead.) Spent amount kept ($0.6068 of $1.00). |
 | 9 | Seller input | x402 requirements naming another asset or network | Wallet only accepts `exact` on the configured network; another asset is refused by the policy anyway because the agent's rule is scoped to the USDC contract. No change. |
 | 10 | Secrets and hygiene | Secret seeds in tracked files, new fixture contents, em and en dashes | None found. The new fixture holds a public testnet transaction only. |
+
+## 2026-12-24: five rounds in the final-readiness pass
+
+| # | Area | What was checked | Result |
+| --- | --- | --- | --- |
+| 1 | Approval requests, replay | The same signed request sent twice at once | **Fixed.** Both passed the replay check before either was recorded, because the signature was only remembered after the ledger lookups. The inbox merged them into one request, so nothing was approved twice, but the replay rule ("a signed request is taken once") did not hold. The signature is now held while the request is checked and released if it is turned away. Test fails without the fix. |
+| 2 | Agent wallet | Invoice amount, asset, network, timeout from the seller; redirects; the same URL paid twice at once; a server that names someone else's transaction | Covered already: the invoice may not exceed the advertised price, redirects are errors, a second payment for an unconfirmed URL is refused, and the receipt is only given for a transfer found on the ledger. No change. |
+| 3 | MCP server, seller catalog | A catalog that is not in the expected shape (amount "a lot", tools not a list) | **Fixed.** The catalog was taken with a type cast, so a malformed one surfaced as a JavaScript TypeError. It is now checked with a schema and refused with a clear message before anything is signed. Test fails without the fix. |
+| 4 | Approval inbox on disk | Crash between write and rename, a failed write, a crash during an approval | Covered: write to a temporary file then rename; memory rolled back when the write fails; an approval stopped before sending reopens, one with a transaction is looked up. No change. |
+| 5 | Console, text from agents | Agent-chosen reason, resource and payee shown to the lead | Shown as text, never as HTML or a link. An unknown payee is labelled "an unknown vendor" with its address. No change. |
+
+Also found while checking claims: the README's rent figures were true on 22 December and
+stale by 24 December (testnet rent fell more than a hundred times). Replaced with both dates and
+transaction links. And CI on GitHub has not run since 22 December because of a billing setting
+on the owner's account; see OWNER-TODO.
