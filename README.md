@@ -9,7 +9,8 @@ agent gets its own key with a **monthly budget in US dollars**, a per-call cap, 
 allowlist** and an expiry date. Agents pay ordinary x402 invoices with it. Every payment is
 checked by a contract before any money moves and is on the public ledger afterwards. When a
 purchase does not fit the budget, the agent asks and the lead approves that single payment with
-a **passkey**.
+a **passkey**. The payment log then shows, from the ledger itself, which payments the budget paid
+and which ones the lead approved.
 
 ![The team console during a live run: an agent has asked the lead to approve one payment its budget refused, and the request is waiting](docs/console-approval.jpg)
 
@@ -26,22 +27,23 @@ all started by the demo on localhost.
 
 <!-- evidence:start -->
 
-Recorded on 2026-12-22 by `npm run demo -- --record`.
+Recorded on 2026-12-24 by `npm run demo -- --record`.
 
 | Event | What happened | Transaction |
 | --- | --- | --- |
-| Policy created | The lead's passkey gives `research-agent` $0.50 a month, $0.40 per call, one vendor | [`791124cf...`](https://stellar.expert/explorer/testnet/tx/791124cf1df9b336e8c7788dc68a236dadfbf3b2c77fd465533d12c55cc00bb5) |
-| Paid call | x402 payment of 0.002 USDC for `oracle_price`, charged as $0.0019995 at the Reflector price | [`ef78cc81...`](https://stellar.expert/explorer/testnet/tx/ef78cc81c5ec35347041824a75e3842c09313ab3d238f378e780e54c55322534) |
-| Over-budget rejection | Second 0.30 USDC payment fails in `__check_auth` with `OverPeriodLimit` (policy error 7) | [`58d707a9...`](https://stellar.expert/explorer/testnet/tx/58d707a9955558a68d209490614b720e246ec948ccbc75016c81df42f16c16d8) |
-| Passkey approval | One-time approval for exactly that vendor and amount | [`db4a72e8...`](https://stellar.expert/explorer/testnet/tx/db4a72e889679b5003e656e4ecef972768f823a78d4ceae9c8cc189a137937d3) |
-| Approved call | x402 payment of 0.3 USDC that uses the approval up | [`6bab870f...`](https://stellar.expert/explorer/testnet/tx/6bab870f85dc15aae437d85f4b5da007d0b49bf681a2b20680fc2c59e225e135) |
-| Blocked vendor | Payment to a vendor off the allowlist fails with `PayeeNotAllowed` (policy error 5) | [`deddcea6...`](https://stellar.expert/explorer/testnet/tx/deddcea612fff4c6e787ca1e5c9cb35ecebd9b8d9dc8dd028300ca7b680f410d) |
-| Expired policy | Allowed vendor, budget left, but the key is past its last ledger: smart account error 3002 | [`a2b7a152...`](https://stellar.expert/explorer/testnet/tx/a2b7a152cb852ebd9ec0d4a3d721d7850bdb3d34e7e61ead7c63cf9daa99b62d) |
-| Agent frozen | The lead's passkey stops the agent | [`0dbb9df2...`](https://stellar.expert/explorer/testnet/tx/0dbb9df23ca9ca947ecd6ba21b89fd5359f74a6c45681be849a216a83dae5e64) |
+| Policy created | The lead's passkey gives `research-agent` $0.50 a month, $0.40 per call, one vendor | [`3ec6ab02...`](https://stellar.expert/explorer/testnet/tx/3ec6ab02531ad3b241ffcefc066f9cd4ece657a249109a99017d36c342926f1a) |
+| Paid call | x402 payment of 0.002 USDC for `oracle_price`, charged as $0.0019995 at the Reflector price | [`79d040a2...`](https://stellar.expert/explorer/testnet/tx/79d040a284d9b8d100a4ed6a7cc837927843837e61cb46f534c604313fdae17c) |
+| Over-budget rejection | Second 0.30 USDC payment fails in `__check_auth` with `OverPeriodLimit` (policy error 7) | [`9c552054...`](https://stellar.expert/explorer/testnet/tx/9c55205418195096f9584ddce11990c068d8b77732e685ba605d17bf462b50bc) |
+| Passkey approval | One-time approval for exactly that vendor and amount | [`b1f8a2ff...`](https://stellar.expert/explorer/testnet/tx/b1f8a2ffea75fefc9f8cc48ccd19b9bac57d593d171f91a5193637bc82fb930f) |
+| Approved call | x402 payment of 0.3 USDC that uses the approval up | [`d1dab8a3...`](https://stellar.expert/explorer/testnet/tx/d1dab8a3b35204c0fd59f6574d9912561290dd614be5d49119bf354eea40c2eb) |
+| Blocked vendor | Payment to a vendor off the allowlist fails with `PayeeNotAllowed` (policy error 5) | [`31a1c832...`](https://stellar.expert/explorer/testnet/tx/31a1c8325f6962f9c50cef08e8488871fecdfba8e4b8b628f867e6699bc53ace) |
+| Expired policy | Allowed vendor, budget left, but the key is past its last ledger: smart account error 3002 | [`02abd971...`](https://stellar.expert/explorer/testnet/tx/02abd971a0d4927ea5ac3b1934ca3de017e4402d61fba8e6d9bc2d292bd841b5) |
+| Agent frozen | The lead's passkey stops the agent | [`4b1b95e5...`](https://stellar.expert/explorer/testnet/tx/4b1b95e5c228e3291969aec17c4a39513c222e90c6f783dcbcc0f3b580b735c6) |
+| Budget raised | The lead's passkey raises the monthly budget to $1.00; what was spent still counts | [`a7c96b2c...`](https://stellar.expert/explorer/testnet/tx/a7c96b2cf473011de290bfcc9f76443b4f48d003dc75e82761019842d71bb17b) |
 
 | Contract | ID |
 | --- | --- |
-| Team account (this run) | [`CA6MTQGWQVSIXEHCC4KMJ5ZKCPUNHREUUVM4WOVLGG2P3FD7DUKQ6GTN`](https://stellar.expert/explorer/testnet/contract/CA6MTQGWQVSIXEHCC4KMJ5ZKCPUNHREUUVM4WOVLGG2P3FD7DUKQ6GTN) |
+| Team account (this run) | [`CB4RHQTE6PWSFD4SFHMWWGR7JBM7AO7TTMN46OWXNQJXSA3WXUWUCEYW`](https://stellar.expert/explorer/testnet/contract/CB4RHQTE6PWSFD4SFHMWWGR7JBM7AO7TTMN46OWXNQJXSA3WXUWUCEYW) |
 | Budget policy (shared) | [`CDHOADULUG7FGBTQ45I6HDNDAVGKBKNUCS4MTF5N2FPRRLCMKHSVJ33M`](https://stellar.expert/explorer/testnet/contract/CDHOADULUG7FGBTQ45I6HDNDAVGKBKNUCS4MTF5N2FPRRLCMKHSVJ33M) |
 | WebAuthn verifier (shared) | [`CDOTEOOGEVGPDJ464GQCTAMVULIESOLUWA73O5K3ONSXTPGFWCO6SZLS`](https://stellar.expert/explorer/testnet/contract/CDOTEOOGEVGPDJ464GQCTAMVULIESOLUWA73O5K3ONSXTPGFWCO6SZLS) |
 | Ed25519 verifier (shared) | [`CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD`](https://stellar.expert/explorer/testnet/contract/CB47XLZWDQ4UIXKBEHC4RC264JRQMV2YNQ53Y2LLVVI4YGPOFLV2Y6UD) |
@@ -55,6 +57,11 @@ never submits a payment that would be refused. For the table the demo plays an a
 been hijacked: it skips the check, signs with its valid key and sends the payment straight to
 the network, where the contracts refuse it. The demo reads the contract's error code from each
 failed transaction and stops with an error if it is not the expected one.
+
+After the run the console shows every payment with the agent behind it and what covered it,
+both read from the ledger, not from the demo's own logs:
+
+![The console's payment log after a run: four payments charged to the budget with their dollar value, one covered by the lead's approval](docs/console-payments.jpg)
 
 Reproduce all of it with new transactions:
 
@@ -129,9 +136,13 @@ sequenceDiagram
 - **Approvals** name one vendor, one exact amount and an expiry of about an hour. The first
   payment that needs the approval consumes it. It does not count against the monthly budget,
   because the lead signed off on it individually.
-- **The audit trail** is the ledger. Each payment is a token transfer event, and the console
-  names the agent behind it from the budget entry the policy rewrote in that same transaction,
-  which only the policy can write. Budgets created, changed, frozen and approved emit events.
+- **The audit trail** is the ledger. Each payment is a token transfer event. The console reads
+  the agent's budget entry before and after that same transaction, an entry only the policy can
+  write, and shows who paid and how: **charged to the budget**, with the dollar amount, or
+  **covered by a lead approval**. Budgets created, changed, frozen and approved emit events.
+- **Budgets change without starting over.** The lead edits an agent's limits and vendors in the
+  console with the passkey. What was already spent this month still counts, so lowering and
+  raising a limit cannot hand out a fresh budget.
 
 | Piece | Where |
 | --- | --- |
@@ -161,8 +172,8 @@ cd hack-stellar-full-orbit
 npm install && npm run demo
 ```
 
-A run takes three to four minutes (about a minute of setup, then eight steps; the terminal
-says what it is waiting for), depending on how busy testnet is. It creates throwaway testnet accounts, buys Circle
+A run takes two to four minutes (about a minute of setup, then nine steps; the terminal says
+what it is waiting for), depending on how busy testnet is. It creates throwaway testnet accounts, buys Circle
 testnet USDC on the Stellar DEX, deploys a new team account, gives two agents a budget, starts
 the facilitator, the paid API and the console on localhost, and walks a scripted agent through
 every row of the table above. Then the console stays up at <http://localhost:4020>.
@@ -250,8 +261,6 @@ The last one needs Rust. Rebuilding the contracts also needs the `wasm32v1-none`
 - **Approval requests wait off chain**, in a file next to the console. The approval itself is on
   chain.
 - **The console is local and has no user accounts.** It listens on localhost only.
-- **Budgets cannot be edited in the console**, only created, frozen and removed. The contract and
-  the client library support changing them.
 - **A month is 30 days of ledgers** counted from the first payment of the period, not a calendar
   month. As with any fixed window, spending late in one period and early in the next can add up
   to two budgets within a few days.

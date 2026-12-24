@@ -668,8 +668,10 @@ function App() {
     (request) => request.status === "pending" || request.status === "approving",
   );
   const pendingCount = open.filter((request) => request.status === "pending").length;
-  const spent = overview.agents.reduce((sum, agent) => sum + Number(agent.periodSpentUsd), 0);
-  const limit = overview.agents.reduce((sum, agent) => sum + Number(agent.periodUsd), 0);
+  // An expired key can never spend again, so its budget is not money at risk.
+  const live = overview.agents.filter((agent) => !agent.expired);
+  const spent = live.reduce((sum, agent) => sum + Number(agent.periodSpentUsd), 0);
+  const limit = live.reduce((sum, agent) => sum + Number(agent.periodUsd), 0);
   const decided = overview.requests.filter((request) => !open.includes(request)).slice(0, 5);
 
   return (
@@ -731,7 +733,7 @@ function App() {
             <span class="unit">of {usd(String(limit))}</span>
           </div>
           <Meter
-            label="All agents, this period"
+            label="Agents with a live key, this period"
             spent={String(spent)}
             limit={String(limit)}
             detail={limit > 0 ? `${Math.min(100, Math.round((spent / limit) * 100))}%` : ""}
