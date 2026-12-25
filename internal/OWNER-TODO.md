@@ -3,6 +3,54 @@
 **Deadline: 2026-12-30 01:30 IST** (2026-12-29 20:00 UTC). The DoraHacks countdown is the
 official clock. Late submissions are not accepted.
 
+## Post-submission check, 2026-12-25 (the BUIDL is submitted)
+
+**Rules, as far as anyone outside DoraHacks can read them.** DoraHacks still refuses automated
+reads (HTTP 405 on Detail, Rules and BUIDL tabs), so this comes from the Lumen Loop listing, the
+DevGrants Daily listing and DoraHacks' own guides for other events. Open the Detail and Rules
+tabs yourself once to confirm the lines marked "not published".
+
+| Question | Answer | Source |
+| --- | --- | --- |
+| Deadline | 2026-12-29 20:00 UTC = **2026-12-30 01:30 IST**. Unchanged. | Lumen Loop, DevGrants Daily |
+| Judging dates, winner announcement | **Not published** anywhere readable. Earlier Stellar Hacks events posted winners on a "Winner" tab of the DoraHacks page. | none |
+| Video | Optional. No length limit found. | DevGrants Daily, news write-up |
+| Demo day or live pitch | **None mentioned.** Judges build and run the repo themselves. | Lumen Loop |
+| KYC | Winners only: ID and selfie check through **Didit**. | DevGrants Daily |
+| Tax form | Winners only: **W-8BEN** (you are not a US person) within **14 days** of winning. | DevGrants Daily |
+| Payout | In XLM at the market rate on the payment day. **No wallet address is asked for at submission**; expect DoraHacks or SDF to ask for one after the Didit check. Give a fresh Stellar address you control, never a seed or secret key. | DevGrants Daily |
+| Edits after submitting | DoraHacks lets you **keep editing a submitted BUIDL until the deadline** (Profile, Overview, BUIDLs, then edit). Answers to the organizer's extra questions cannot be changed. Stated in DoraHacks guides for other events, not on this event's readable pages. | DoraHacks submission guides |
+| AI tool disclosure | No rule found. | none |
+
+**What a judge sees today (checked from a fresh clone of `main`, commit `93fc021`):**
+
+- Repo public, README renders with the diagram, both screenshots and the proof table.
+- `npm ci`, 153 TypeScript tests, typecheck, format, 44 Rust tests, `cargo fmt --check` and
+  clippy with `-D warnings`: all pass.
+- `npm run demo -- --exit` on live testnet: **finished in 2m 5s**, nine steps, error codes 7, 5
+  and 3002 as expected.
+- All 14 README transactions exist on Horizon with the stated outcome and fee; every link in the
+  README returns HTTP 200 without a login.
+- **Rent paid 60 days ahead today** with a throwaway Friendbot key: the shared contracts and
+  their code are live until about **2027-02-23**, the README's team account until about
+  2027-02-22. No redeploy needed, no file changed.
+- No secret keys in any tracked file or in the history, no em or en dashes, every commit by
+  "Abhishek B R".
+- Still visible to judges: the **red CI cross** from 22 December (billing), the description
+  saying "x402 style" with no topics (GitHub refused a settings change from here, so only you can
+  set it), and this `internal/` folder.
+
+**Your next steps:**
+
+1. **By 2026-12-26 22:00 IST:** fix GitHub billing, then Actions, CI, "Run workflow" on `main`.
+   Set the description and topics (step 2 below).
+2. **By 2026-12-27 22:00 IST (optional):** record the 90-second video from the script in
+   `internal/SUBMIT-DAY.md`, upload it unlisted, then edit the BUIDL and paste the link.
+3. **2026-12-29 20:00 IST:** last safe moment to edit the BUIDL or push. Hard deadline
+   2026-12-30 01:30 IST.
+4. **After the deadline:** watch your DoraHacks inbox and email for the Winner tab, the Didit
+   link and the W-8BEN request; reply within 14 days.
+
 ## Changes found on 2026-12-25 (final readiness pass, later the same day)
 
 1. **No rule change.** Re-checked on Lumen Loop, DevGrants Daily (last checked against the
@@ -107,8 +155,8 @@ nine steps, every expected error code). The exact submit-day steps are in `inter
 | --- | --- |
 | 2026-12-25 22:00 | Fix GitHub billing, then run CI by hand (change 2 above) until it is green. |
 | 2026-12-26 22:00 | Try the passkey flow once with your own device (below). It has only been run with a browser's virtual authenticator. |
-| 2026-12-27 22:00 | Record the two-minute video (script below) and upload it unlisted. Optional, but it helps judges who do not run the demo. |
-| 2026-12-28 19:00 | Submit, following `internal/SUBMIT-DAY.md` step by step. |
+| 2026-12-27 22:00 | Record the 90-second video (script in `internal/SUBMIT-DAY.md`), upload it unlisted, edit the BUIDL to add the link. Optional, but it helps judges who do not run the demo. |
+| Done | Submitted on DoraHacks. |
 | 2026-12-29 20:00 | Last safe moment to change anything. Do not push in the final hours. |
 | 2026-12-30 01:30 | Hard deadline. |
 
@@ -142,20 +190,9 @@ sanctions list, not an SDF employee or judge.
   `internal/SUBMISSION.md` (name, tagline, repository, video, description with the testnet links).
 - Check that the submitted page shows the testnet transaction links and that they open.
 
-### 4. Two-minute video
+### 4. Video
 
-Record the terminal and the browser side by side, running `npm run demo -- --interactive`.
-
-| Time | Show | Say |
-| --- | --- | --- |
-| 0:00 | README top | "You would not give a new hire the bank login. You would give them a card with a limit. Stipend does that for AI agents, on Stellar." |
-| 0:15 | Terminal: the run starting | "One command. It creates a team account on testnet, controlled by a passkey, and gives an agent fifty cents a month, forty cents per call, and one approved vendor." |
-| 0:30 | Terminal: step 2; open one link | "The agent buys data through an MCP server. Each purchase is a standard x402 payment in USDC, priced in dollars by the Reflector oracle and checked by the contract." |
-| 0:50 | Terminal: step 3; open the failed transaction | "A second report would break the monthly budget. Even if the agent is hijacked and sends the payment anyway, it fails on chain." |
-| 1:05 | Browser: request, "Set up passkey", "Approve once" | "The agent asks, with a reason. I approve this one payment with my fingerprint." |
-| 1:25 | Terminal: steps 5 to 8 | "A vendor off the list is blocked. A key past its date is dead. Freeze stops an agent at once. And when the budget is simply too small, I raise it; what was spent still counts." |
-| 1:45 | Browser: payments table | "Every payment, with the agent behind it and what covered it: the budget, with its dollar charge, or my approval. Read from the ledger, not from logs." |
-| 1:55 | README table | "Every row is a real testnet transaction, and one command reruns them all." |
+The script is in `internal/SUBMIT-DAY.md` (90 seconds, replaces the older two-minute table).
 
 ## Good to know
 
@@ -164,7 +201,7 @@ Record the terminal and the browser side by side, running `npm run demo -- --int
 - Every demo run creates a new team. The agent key of the last run is in `.stipend/demo.json`,
   which is git-ignored.
 - **The shared contracts pay rent.** `npm run deploy -- --keep-days 30` extends them with free
-  testnet XLM. They were last extended on 2026-12-22 for 30 days, so run it again if judging runs past 2027-01-20. The demo also renews them when
+  testnet XLM. They were last extended on 2026-12-25 for 60 days (live until about 2027-02-23), so run it again if judging runs past 2027-02-20. The demo also renews them when
   less than a day is left.
 - If Stellar testnet is reset before judging, `npm run demo -- --record` deploys the contracts
   again and rewrites the README table. Commit both changed files.

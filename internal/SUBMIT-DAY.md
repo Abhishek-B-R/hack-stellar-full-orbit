@@ -1,38 +1,41 @@
-# Submit day: Monday 2026-12-28 (all times IST)
+# After submission (all times IST)
 
-Hard deadline **Wednesday 2026-12-30 01:30 IST** (2026-12-29 20:00 UTC). This plan submits about
-30 hours early.
+**The BUIDL is submitted.** Hard deadline **Wednesday 2026-12-30 01:30 IST** (2026-12-29 20:00
+UTC). DoraHacks lets you edit a submitted BUIDL until then, so the video link can still go in.
 
-**Redeploy needed: no.** The shared contracts are live with rent until about 2027-01-21; step
-19:00 only pays more rent ahead. Redeploy only if testnet was reset (see the end).
+**Redeploy needed: no.** Rent was paid 60 days ahead on 2026-12-25; the shared contracts are live
+until about 2027-02-23. Re-verified that day from a fresh clone: all tests pass, demo finished on
+testnet in 2m 5s.
 
-Last verified 2026-12-25 from a fresh clone: all tests pass, demo finished on testnet in 2m 5s.
+## Checklist
 
-## Before the day
+- [ ] By 2026-12-26 22:00: GitHub billing fixed, CI run by hand on `main`, green tick.
+- [ ] By 2026-12-26 22:00: repo description and topics set (OWNER-TODO step 2).
+- [ ] By 2026-12-27 22:00 (optional): video recorded, uploaded **unlisted**, plays in a private
+  window, link pasted into the BUIDL's video field. Open the BUIDL page in a private window
+  afterwards: repo link and one Stellar Expert link still open.
+- [ ] 2026-12-29 20:00: last safe moment to edit the BUIDL or push to `main`.
+- [ ] After the deadline: watch DoraHacks and email for the Winner tab, the Didit check and the
+  W-8BEN request (14 days to reply). If asked for a payout address, give a fresh Stellar
+  address you control; never send a secret key or seed phrase to anyone.
 
-- [ ] By 2026-12-25 22:00: GitHub billing fixed, CI run by hand on `main`, green tick.
-- [ ] By 2026-12-25 22:00: repo description and topics set (OWNER-TODO step 2).
-- [ ] By 2026-12-26 22:00: passkey flow tried once on your own device (OWNER-TODO step 1).
-- [ ] By 2026-12-27 22:00: optional video uploaded unlisted and plays in a private window.
+## Video script (about 90 seconds)
 
-## On the day
+Setup: terminal on the left, browser on the right. Start `npm run demo -- --interactive` just
+before recording; cut the minute of setup in editing or say "setup takes about a minute" over
+it. Speak slowly; under 100 seconds is fine.
 
-- [ ] **18:30** Open the DoraHacks Detail and Rules tabs. Deadline still 2026-12-29 20:00 UTC?
-  Any rule on disclosing tools used? Note the form's character limits.
-- [ ] **18:45** Dry run in a new folder (commands below). Done when tests pass and the demo
-  prints "Finished in" with nine rows under "Audit trail of this run".
-- [ ] **19:00** Pay rent 60 days ahead (command below). Done when it prints the contract list.
-- [ ] **19:10** On github.com: README renders, Stellar Expert links open, green tick on `main`.
-- [ ] **19:20** Optional: delete `internal/` (OWNER-TODO, "Decide about `internal/`"). Copy
-  this file and `SUBMISSION.md` to your machine first. Wait for the green tick again.
-- [ ] **19:30** Create the BUIDL. Fill every field from `internal/SUBMISSION.md`; if a box is
-  smaller than the text, use the fallback given there.
-- [ ] **19:50** Submit. Open the BUIDL page in a private window: repo link and a Stellar Expert
-  link both open.
-- [ ] **20:00** Screenshot the submitted page and keep it.
-- [ ] After that: no pushes to `main` unless something is broken.
-- [ ] **2026-12-29 20:00** Last safe moment to change the BUIDL or the repo.
-- [ ] **2026-12-30 01:30** Hard deadline.
+| Time | Show | Say |
+| --- | --- | --- |
+| 0:00 | README top | "You would not give a new hire the bank login. You give them a card with a limit. Stipend does that for AI agents, on Stellar." |
+| 0:12 | Terminal: run starting | "One command creates a team account on testnet, controlled by the lead's passkey, and gives an agent fifty cents a month and one approved vendor." |
+| 0:25 | Terminal: step 2, open the paid call link | "The agent buys data through an MCP server. Each purchase is a real x402 payment in testnet USDC, priced in dollars by the Reflector oracle inside the contract." |
+| 0:40 | Terminal: step 3, open the failed transaction | "The next purchase would break the budget. Even a hijacked agent that sends it anyway fails on chain, with the policy's error code." |
+| 0:52 | Browser: "Set up passkey", then "Approve once" | "So the agent asks, with a reason, and I approve that one payment with my fingerprint." |
+| 1:05 | Terminal: steps 5 to 8 | "A vendor off the list is blocked, an expired key is dead, freeze stops an agent at once, and raising a budget keeps what was spent." |
+| 1:18 | Browser: payments table | "Every payment, which agent made it and what covered it, read from the ledger, not from logs. Every row in the README is a real testnet transaction. Thanks for watching." |
+
+Do not show `.stipend/demo.json`, a terminal with secret keys, your email or any other tab.
 
 ## Commands
 
