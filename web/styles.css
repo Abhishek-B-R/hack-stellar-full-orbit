@@ -432,22 +432,13 @@ button.danger {
   display: grid;
   gap: 14px;
 }
-.request {
-  border-left: 4px solid var(--line-strong);
-}
+/* A waiting request stands out with a full outline; settled ones rely on their pill. */
 .request.pending,
 .request.approving {
   border-color: var(--warn);
-  border-left-color: var(--warn);
   box-shadow:
     0 0 0 3px var(--warn-soft),
     var(--shadow);
-}
-.request.approved {
-  border-left-color: var(--good);
-}
-.request.denied {
-  border-left-color: var(--bad);
 }
 .req-head {
   display: flex;

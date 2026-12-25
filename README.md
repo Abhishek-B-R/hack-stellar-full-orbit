@@ -245,13 +245,31 @@ The last one needs Rust. Rebuilding the contracts also needs the `wasm32v1-none`
   | --- | --- | --- |
   | Add an agent: budget, then storage prepaid for 30 days | 394.6 XLM ([`791124cf...`](https://stellar.expert/explorer/testnet/tx/791124cf1df9b336e8c7788dc68a236dadfbf3b2c77fd465533d12c55cc00bb5), [`dcf1fba1...`](https://stellar.expert/explorer/testnet/tx/dcf1fba1f8d648a10398f33ded34293609d43d07f14d029a5373026aaf505229)) | 0.163 XLM ([`3ec6ab02...`](https://stellar.expert/explorer/testnet/tx/3ec6ab02531ad3b241ffcefc066f9cd4ece657a249109a99017d36c342926f1a), [`20512274...`](https://stellar.expert/explorer/testnet/tx/20512274d5fbd8e7d7a95a6507198321991694cacc2faf483df947480e89c501)) |
   | One approval by the lead | 14.2 XLM ([`db4a72e8...`](https://stellar.expert/explorer/testnet/tx/db4a72e889679b5003e656e4ecef972768f823a78d4ceae9c8cc189a137937d3)) | 0.026 XLM ([`b1f8a2ff...`](https://stellar.expert/explorer/testnet/tx/b1f8a2ffea75fefc9f8cc48ccd19b9bac57d593d171f91a5193637bc82fb930f)) |
-  | One x402 payment by an agent | 66,301 stroops ([`ef78cc81...`](https://stellar.expert/explorer/testnet/tx/ef78cc81c5ec35347041824a75e3842c09313ab3d238f378e780e54c55322534)) | 14,282 stroops ([`79d040a2...`](https://stellar.expert/explorer/testnet/tx/79d040a284d9b8d100a4ed6a7cc837927843837e61cb46f534c604313fdae17c)) |
+  | One x402 payment by an agent | 66,301 stroops ([`ef78cc81...`](https://stellar.expert/explorer/testnet/tx/ef78cc81c5ec35347041824a75e3842c09313ab3d238f378e780e54c55322534)) | 14,276 stroops ([`79d040a2...`](https://stellar.expert/explorer/testnet/tx/79d040a284d9b8d100a4ed6a7cc837927843837e61cb46f534c604313fdae17c)) |
 
 - **Why the facilitator is self-hosted.** The hosted one at x402.org keeps the scheme's default
   ceiling of 50,000 stroops per settlement. On 22 December our payments were above it and it
   refused them with a fee error. At current prices they are well below it, but the demo should
   not stop working the next time rent goes up, nor depend on an outside service. Ours runs the
   same `@x402/stellar` code with the ceiling at 500,000, and settles real USDC on chain.
+
+## From testnet to a real team
+
+Nothing below is built yet. It is the order we would do it in, each step closing one of the
+limits listed in the next section.
+
+1. **Audit the policy.** It is about 900 lines of Rust and decides every payment, so it comes
+   first. Then deploy it once on mainnet; any team's OpenZeppelin account can attach it, the
+   way the demo's team account does.
+2. **A second price source.** Take the lower of two oracles' USDC prices, or refuse when they
+   disagree, so one bad feed cannot inflate a budget.
+3. **Measure mainnet fees.** Run the same nine steps on mainnet with a few dollars and publish
+   the fee per payment and per agent next to the testnet numbers above.
+4. **The lead's own device from the start.** Deploy the team account with the lead's passkey
+   instead of enrolling a browser through the demo's software key.
+5. **A hosted console** with sign-in for leads and finance, holding the approval inbox. This is
+   where a team would pay: the contracts stay public and free to use, and sellers keep plain
+   x402.
 
 ## Unfinished, mocked or simplified
 

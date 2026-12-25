@@ -3,6 +3,25 @@
 **Deadline: 2026-12-30 01:30 IST** (2026-12-29 20:00 UTC). The DoraHacks countdown is the
 official clock. Late submissions are not accepted.
 
+## Changes found on 2026-12-25 (independent judge review)
+
+1. **Still open, and you are still eligible.** Deadline unchanged at 2026-12-29 20:00 UTC
+   (2026-12-30 01:30 IST). Open worldwide except comprehensively sanctioned places, 18 or older,
+   no entry fee mentioned. DoraHacks still refuses automated reads, so open its Detail and Rules
+   tabs yourself once (step at 18:30 in `internal/SUBMIT-DAY.md`).
+2. **CI has still not run since 22 December.** This is your step for today, 2026-12-25, by
+   22:00 IST: fix the GitHub billing setting, then Actions, CI, "Run workflow" on `main`. Every
+   check passes locally today (153 TypeScript tests, 44 Rust tests, typecheck, format, clippy).
+3. **The repository description still says "x402 style" and has no topics.** It is real x402,
+   so "style" undersells it. Use the text in step 2 below.
+4. **Recommended: delete `internal/` before you submit.** `internal/POLISH.md` holds our own
+   judge-style scores. A judge who opens it may read it as self-grading. The command is under
+   "Decide about `internal/`"; keep a copy of `SUBMIT-DAY.md` first.
+5. Fixed in this pass: one wrong fee figure in the README (14,282 is now 14,276 stroops, what
+   the linked transaction paid), the approval card's left-side accent stripe, a fresh approval
+   screenshot, and a short "From testnet to a real team" section. The demo ran clean today on
+   testnet in 2m 4s.
+
 ## Changes found on 2026-12-24 (final-readiness pass)
 
 1. **The repository is already public.** GitHub reports it as public today. Step 2 below is now
@@ -176,5 +195,5 @@ Record the terminal and the browser side by side, running `npm run demo -- --int
   again and rewrites the README table. Commit both changed files.
 - If GitHub secret scanning reports a finding in an old commit, it is the public address of
   Circle's testnet USDC contract, not a credential.
-- `internal/` holds these notes, the polish log and the bug-hunt log. Delete the folder before
-  making the repo public if you prefer judges not to see it.
+- `internal/` holds these notes, the polish log and the bug-hunt log. The repo is already
+  public, so they are visible now; see "Decide about `internal/`" above.
