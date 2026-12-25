@@ -3,6 +3,28 @@
 **Deadline: 2026-12-30 01:30 IST** (2026-12-29 20:00 UTC). The DoraHacks countdown is the
 official clock. Late submissions are not accepted.
 
+## Changes found on 2026-12-25 (final readiness pass, later the same day)
+
+1. **No rule change.** Re-checked on Lumen Loop, DevGrants Daily (last checked against the
+   organizer's page on 24 December) and a web search: closes 2026-12-29 20:00 UTC
+   (2026-12-30 01:30 IST); judged on working product 30, innovation 25, market fit 25, code
+   quality 20; video optional; no rule found on disclosing tools used. DoraHacks itself still
+   refuses automated reads (HTTP 405), so its Rules tab and the form's character limits remain
+   your 18:30 check on submit day.
+2. **The submission text now lives in `internal/SUBMISSION.md`**, one block per form field, with
+   character counts, the testnet links written out, and shorter fallbacks in case a box is
+   smaller. Step 3 below points there instead of keeping a second copy.
+3. **No redeploy is needed.** The shared contracts and their code have 27.4 days of rent left
+   (until about 2027-01-21). Submit day pays 60 more days ahead with free testnet XLM.
+4. **Verified today from a fresh clone of `main` on GitHub:** `npm ci`, 153 TypeScript tests,
+   typecheck, format, 44 Rust tests, `cargo fmt --check`, clippy with `-D warnings`, and
+   `npm run demo -- --exit` on live testnet: **2m 5s**, nine steps, error codes 7, 5 and 3002.
+   All 14 transactions linked in the README exist on Horizon with the stated outcome and fees;
+   every Stellar Expert and GitHub link opens without a login. No secret keys, private files,
+   em or en dashes in any tracked file or in the history.
+5. **Still yours:** CI (billing, still red since 22 December), repository description and topics,
+   the passkey try on your own device, the optional video.
+
 ## Changes found on 2026-12-25 (independent judge review)
 
 1. **Still open, and you are still eligible.** Deadline unchanged at 2026-12-29 20:00 UTC
@@ -58,7 +80,7 @@ history. If you prefer judges not to see it, delete the folder in one commit bef
 git rm -r internal && git commit -m "Remove owner notes" && git push
 ```
 
-Keep `internal/SUBMIT-DAY.md` somewhere on your own machine first.
+Keep `internal/SUBMIT-DAY.md` and `internal/SUBMISSION.md` somewhere on your own machine first.
 
 ## Contest rules, re-checked 2026-12-24
 
@@ -116,56 +138,9 @@ phone or a security key: the account only verifies P-256 (ES256) passkeys.
 By submitting you confirm: 18 or older, not in a comprehensively sanctioned country or on a
 sanctions list, not an SDF employee or judge.
 
-- Create the BUIDL for "Stellar Hacks: Full Orbit", paste the text below, link the public repo,
-  attach the video.
-- Check that the submission shows the testnet transaction links.
-
-**Name:** Stipend
-
-**Tagline:** Team expense control for AI agents: monthly USD budgets, vendor allowlists and
-passkey approvals, enforced on Stellar.
-
-**Description:**
-
-A company does not give a new hire the bank login. It gives them a card with a limit, approved
-vendors and someone to ask. Stipend does that for AI agents.
-
-The team's USDC sits in one OpenZeppelin smart account that the lead controls with a passkey.
-Each agent gets its own key with a monthly budget in US dollars, a per-call cap, a vendor
-allowlist and an expiry. Agents pay standard x402 invoices. A policy contract checks every
-payment before money moves and prices it in dollars through the Reflector oracle. When a purchase
-does not fit, the agent files a request with a reason, and the lead approves that one payment
-with a passkey, or raises the budget.
-
-What is built and running on Stellar testnet:
-
-- A budget policy for OpenZeppelin's Stellar smart accounts, in Rust: monthly USD budget,
-  per-call cap, vendor allowlist, freeze, budget changes that keep what was spent, and one-time
-  approvals. An agent's key can authorize a USDC transfer that fits, and nothing else.
-- Passkey signing in the browser, verified on chain by a WebAuthn verifier contract.
-- Real x402 settlement in Circle testnet USDC through a facilitator that runs the official
-  scheme.
-- An MCP server that gives any MCP-capable agent a way to buy, see its budget and ask for more.
-- A team console with budgets, approval requests and a payment log that shows, from the ledger,
-  which agent paid and whether the budget or the lead's approval covered it.
-- One command, `npm install && npm run demo`, that reproduces every case on testnet with new
-  transactions: policy created, paid call, over-budget rejection, passkey approval, blocked
-  vendor, expired policy, frozen agent, raised budget.
-
-The rejections are real failed transactions with the contract's error code in them. The demo
-plays a hijacked agent that skips the client-side check and sends its payment straight to the
-network, where the contract refuses it.
-
-Stellar features used: smart accounts with context rules and policies, secp256r1 passkey
-verification, x402 with sponsored fees, the Stellar Asset Contract for USDC, the Reflector
-oracle, the Stellar DEX.
-
-Honest limits, also in the README: testnet only and not audited; the scripted run uses a software
-passkey while the interactive run uses yours; the demo agent is scripted; the two vendors are
-ours; the facilitator is self-hosted because the hosted one refused our payments when testnet rent
-was high, and rent can rise again.
-
-**Testnet links:** paste the table from the "Proof on testnet" section of the README.
+- Create the BUIDL for "Stellar Hacks: Full Orbit" and fill each field from
+  `internal/SUBMISSION.md` (name, tagline, repository, video, description with the testnet links).
+- Check that the submitted page shows the testnet transaction links and that they open.
 
 ### 4. Two-minute video
 
